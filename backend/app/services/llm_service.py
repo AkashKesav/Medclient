@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+import httpx
+
+from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+class LLMService:
+    def __init__(self) -> None:
+        self.settings = get_settings()
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.settings.openrouter_api_key)
+
+    async def generate(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.7,
+        max_tokens: int = 700,
+        response_format: dict[str, Any] | None = None,
+    ) -> str:
+        """Generate a chat completion via OpenRouter (OpenAI-compatible).
+
+        Falls back to a deterministic local response when no API key is configured,
+        so the boilerplate can be exercised locally without external credentials.
+        """
+        if not self.is_configured:
+            return self._fallback_response(messages)
+
+        headers = {
+            "Authorization": f"Bearer {self.settings.openrouter_api_key}",
+            "Content-Type": "application/json",
+            # OpenRouter recommended headers (optional but harmless)
+            "HTTP-Referer": "http://localhost:3000",
+            "X-Title": self.settings.app_name,
+        }
+        payload: dict[str, Any] = {
+            "model": self.settings.openrouter_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if response_format:
+            payload["response_format"] = response_format
+
+        url = f"{self.settings.openrouter_base_url.rstrip('/')}/chat/completions"
+        try:
+            async with httpx.AsyncClient(timeout=self.settings.openrouter_timeout_seconds) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+            content = self._extract_content(data)
+            if content:
+                return content
+            # Some reasoning models may consume tokens for reasoning and return empty content.
+            # Retry once with higher max_tokens and a plain-text nudge.
+            retry_payload = dict(payload)
+            retry_payload["max_tokens"] = max(max_tokens, 1200)
+            retry_messages = list(messages)
+            retry_messages.append({"role": "user", "content": "Respond with the final answer only."})
+            retry_payload["messages"] = retry_messages
+            async with httpx.AsyncClient(timeout=self.settings.openrouter_timeout_seconds) as client:
+                resp = await client.post(url, headers=headers, json=retry_payload)
+                resp.raise_for_status()
+                data = resp.json()
+            content = self._extract_content(data)
+            if content:
+                return content
+            logger.warning("OpenRouter returned empty content; using local fallback.")
+            return self._fallback_response(messages, reason="empty_content")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("OpenRouter call failed, using mock fallback: %s", exc)
+            return self._fallback_response(messages, reason="provider_error")
+
+    def _extract_content(self, data: dict[str, Any]) -> str:
+        try:
+            message = data["choices"][0]["message"]
+        except Exception:
+            return ""
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+        # Some providers return structured content parts.
+        if isinstance(content, list):
+            parts: list[str] = []
+            for part in content:
+                if isinstance(part, dict):
+                    text = part.get("text")
+                    if isinstance(text, str) and text.strip():
+                        parts.append(text.strip())
+            if parts:
+                return "\n".join(parts).strip()
+        # Some reasoning models may place usable output in reasoning when content is empty.
+        reasoning = message.get("reasoning")
+        if isinstance(reasoning, str) and reasoning.strip():
+            # Try to extract a JSON object if present (useful for evaluator calls).
+            start = reasoning.find("{")
+            end = reasoning.rfind("}")
+            if start != -1 and end > start:
+                candidate = reasoning[start : end + 1].strip()
+                if candidate.startswith("{") and candidate.endswith("}"):
+                    return candidate
+        return ""
+
+    def _fallback_response(self, messages: list[dict[str, str]], *, reason: str = "unconfigured") -> str:
+        """Safe local fallback. Keeps the end-to-end flow working without an API key or on provider failure."""
+        last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
+        joined = " ".join(m.get("content", "") for m in messages).lower()
+        if reason == "empty_content":
+            feedback = "Automatic evaluation fallback: model returned empty/unparseable content. Please retry or use a different model."
+            patient_note = "(Fallback response: model returned empty content. Please retry.)"
+        elif reason == "provider_error":
+            feedback = "Automatic evaluation fallback: LLM provider call failed. Please retry."
+            patient_note = "(Fallback response: LLM provider call failed. Please retry.)"
+        else:
+            feedback = "Mock evaluation (no OPENROUTER_API_KEY configured). Provide an API key for real LLM-based dynamic scoring."
+            patient_note = "(Mock patient response - configure OPENROUTER_API_KEY for real simulation.)"
+
+        # If evaluator expects JSON, return a minimal structured rubric.
+        if "return json" in joined and "rubric" in joined:
+            return json.dumps(
+                {
+                    "is_correct": False,
+                    "diagnosis_score": 50,
+                    "process_score": 50,
+                    "total_score": 50,
+                    "feedback": feedback,
+                    "rubric": {
+                        "history_taking": {"score": 50, "comment": "Fallback score."},
+                        "question_quality": {"score": 50, "comment": "Fallback score."},
+                        "clinical_reasoning": {"score": 50, "comment": "Fallback score."},
+                        "communication": {"score": 50, "comment": "Fallback score."},
+                        "diagnosis_accuracy": {"score": 50, "comment": "Fallback score."},
+                    },
+                    "strengths": [],
+                    "areas_for_improvement": ["Retry evaluation with a stable model/output format."],
+                }
+            )
+        return (
+            "I can share more about my symptoms if you ask. "
+            f"{patient_note} "
+            f"You said: {last_user[:200]}"
+        )
+
+
+llm_service = LLMService()

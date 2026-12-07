@@ -1,0 +1,52 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.orm import Session
+
+from app.core.dependencies import get_current_user
+from app.core.security import create_access_token
+from app.db.postgres import get_db
+from app.models.user import User
+from app.schemas.auth import RegisterResponse, Token, UserCreate, UserOut
+from app.services.auth_service import AuthService
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+def register(payload: UserCreate, db: Session = Depends(get_db)) -> RegisterResponse:
+    existing = AuthService.get_by_email(db, payload.email)
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
+    user = AuthService.create_user(db, payload)
+    sync = AuthService.sync_identity(user)
+    token = create_access_token(subject=user.id)
+    return RegisterResponse(
+        user=UserOut.model_validate(user),
+        access_token=token,
+        identity_sync=sync.get("status", "ok"),
+        identity_sync_message=sync.get("message"),
+    )
+
+
+@router.post("/login", response_model=Token)
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)) -> Token:
+    # OAuth2PasswordRequestForm uses `username`; we treat it as email.
+    user = AuthService.authenticate(db, email=form_data.username, password=form_data.password)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    sync = AuthService.sync_identity(user)
+    token = create_access_token(subject=user.id)
+    return Token(
+        access_token=token,
+        identity_sync=sync.get("status", "ok"),
+        identity_sync_message=sync.get("message"),
+    )
+
+
+@router.get("/me", response_model=UserOut)
+def me(current_user: User = Depends(get_current_user)) -> User:
+    return current_user

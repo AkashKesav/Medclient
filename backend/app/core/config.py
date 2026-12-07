@@ -1,0 +1,74 @@
+from functools import lru_cache
+import os
+from pathlib import Path
+from typing import List
+
+from dotenv import load_dotenv
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Load environment variables from .env files without exposing values.
+# Default precedence: existing process env vars win over .env values.
+# Set ENV_FILE_OVERRIDE=true when you explicitly want .env to override process env.
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+_ENV_FILE_OVERRIDE = os.getenv("ENV_FILE_OVERRIDE", "false").lower() == "true"
+load_dotenv(_BACKEND_DIR / ".env", override=_ENV_FILE_OVERRIDE)
+load_dotenv(_BACKEND_DIR.parent / ".env", override=_ENV_FILE_OVERRIDE)
+
+
+class Settings(BaseSettings):
+    # env_file loading is handled explicitly via load_dotenv() above.
+    model_config = SettingsConfigDict(extra="ignore")
+
+    app_name: str = "Medical Chatbot API"
+    app_env: str = "development"
+    debug: bool = True
+    api_v1_prefix: str = "/api/v1"
+    cors_origins: str = "http://localhost:3000,http://localhost:5173"
+
+    database_url: str = "postgresql+psycopg://medchat:medchat@localhost:5432/medchat"
+    auto_create_tables: bool = True  # Dev convenience; prefer Alembic migrations in production.
+
+    jwt_secret_key: str = "change-me-in-production"
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 60
+
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_api_key: str = ""
+    # Default to a currently available free OpenRouter model; override in .env as needed.
+    openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free"
+    openrouter_timeout_seconds: int = 90
+
+    # Embeddings (used for Qdrant memory). Default uses OpenRouter-compatible embeddings endpoint.
+    embedding_provider: str = "openrouter"  # openrouter|mock|disabled
+    openrouter_embedding_model: str = "openai/text-embedding-3-small"
+    embedding_dimensions: int = 1536
+    embedding_timeout_seconds: int = 30
+
+    # App behavior
+    env_file_override: bool = False  # when true, .env values override process env vars
+
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str = ""
+    qdrant_collection: str = "medical_chat_memory"
+    qdrant_vector_size: int = 1536
+    memory_top_k: int = 5
+
+    dgraph_addr: str = "localhost:9080"
+
+    score_diagnosis_weight: float = 0.6
+    score_process_weight: float = 0.4
+
+    @field_validator("cors_origins")
+    @classmethod
+    def validate_cors_origins(cls, value: str) -> str:
+        return value
+
+    @property
+    def cors_origin_list(self) -> List[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

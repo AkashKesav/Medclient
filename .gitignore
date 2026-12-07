@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Alembic
+backend/alembic/versions/*.pyc
+
+# Node (future frontend)
+node_modules/
+dist/
+.next/
+
+# Local tooling
+.commandcode/
+.pytest_cache/
+_tmp*
+

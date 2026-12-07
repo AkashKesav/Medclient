@@ -1,0 +1,100 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color: #1a1a1a;
+  background: #e9e4ff;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 10% 10%, rgba(108, 92, 231, 0.12), transparent 25%),
+    radial-gradient(circle at 90% 20%, rgba(20, 184, 166, 0.10), transparent 20%),
+    linear-gradient(180deg, #ece7ff 0%, #e6deff 100%);
+}
+
+#root {
+  min-height: 100vh;
+}
+
+.bg-topo {
+  background-color: #e9e4ff;
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(108, 92, 231, 0.08) 1px, transparent 0),
+    repeating-radial-gradient(circle at 20% 30%, transparent 0, transparent 18px, rgba(255,255,255,0.45) 19px, transparent 20px),
+    repeating-radial-gradient(circle at 80% 70%, transparent 0, transparent 24px, rgba(255,255,255,0.35) 25px, transparent 26px);
+  background-size: 24px 24px, 100% 100%, 100% 100%;
+}
+
+.glass-card {
+  @apply bg-white/90 backdrop-blur shadow-soft border border-white/60;
+}
+
+/* Vertical room-entry animation (no zoom). */
+@keyframes corridorMove {
+  0% { transform: translateY(-18%); }
+  100% { transform: translateY(18%); }
+}
+@keyframes overlayFadeOut {
+  0% { opacity: 1; }
+  100% { opacity: 0; visibility: hidden; }
+}
+@keyframes sendPulse {
+  0% { transform: translateY(-14%); opacity: 0; }
+  20% { opacity: 0.35; }
+  100% { transform: translateY(14%); opacity: 0; }
+}
+.room-entry-overlay {
+  background: linear-gradient(180deg, rgba(237, 246, 255, 0.96), rgba(246, 244, 255, 0.94));
+  animation: overlayFadeOut 1.2s ease forwards;
+}
+.corridor-lines {
+  position: absolute;
+  inset: -25%;
+  background:
+    repeating-linear-gradient(
+      to bottom,
+      rgba(148, 163, 184, 0.00) 0px,
+      rgba(148, 163, 184, 0.00) 44px,
+      rgba(108, 92, 231, 0.10) 44px,
+      rgba(108, 92, 231, 0.10) 48px
+    ),
+    linear-gradient(180deg, #eaf2ff 0%, #edfdf8 45%, #f3f1ff 100%);
+  animation: corridorMove 1.2s linear infinite;
+}
+.room-doors {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(148,163,184,0.10), transparent 12%, transparent 88%, rgba(148,163,184,0.10)),
+    repeating-linear-gradient(
+      to bottom,
+      rgba(255,255,255,0.0) 0px,
+      rgba(255,255,255,0.0) 120px,
+      rgba(100,116,139,0.10) 120px,
+      rgba(100,116,139,0.10) 122px
+    );
+  opacity: 0.7;
+}
+.send-pulse {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(108, 92, 231, 0.0), rgba(108, 92, 231, 0.08), rgba(108, 92, 231, 0.0));
+  animation: sendPulse 0.45s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-entry-overlay,
+  .corridor-lines,
+  .room-doors,
+  .send-pulse {
+    animation: none !important;
+    transition: none !important;
+  }
+}

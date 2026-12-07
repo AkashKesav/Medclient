@@ -1,0 +1,146 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.dependencies import get_current_user
+from app.db.postgres import get_db
+from app.models.attempt import DiagnosisAttempt
+from app.models.user import User
+from app.models.chat import ChatSession
+from app.schemas.chat import (
+    ChatSessionCreate,
+    ChatSessionOut,
+    ChatTurnResponse,
+    DiagnosisAttemptOut,
+    DiagnosisSubmit,
+    MessageCreate,
+)
+from app.schemas.dashboard import RandomSessionResponse, SessionHistoryItem
+from app.services.case_generator_service import CaseGeneratorService
+from app.services.case_service import CaseService
+from app.services.chat_service import ChatService
+from app.services.scoring_service import ScoringService
+
+router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+@router.post("/sessions", response_model=ChatSessionOut, status_code=status.HTTP_201_CREATED)
+def create_session(
+    payload: ChatSessionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        session = ChatService.create_session(db, current_user, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    session.messages = ChatService.list_messages(db, session.id)  # type: ignore[attr-defined]
+    return session
+
+
+@router.post("/sessions/random", response_model=RandomSessionResponse, status_code=status.HTTP_201_CREATED)
+async def create_random_session(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    case = await CaseGeneratorService.generate_random_case()
+    session = ChatService.create_session_for_case(db, current_user, case)
+    session.messages = ChatService.list_messages(db, session.id)  # type: ignore[attr-defined]
+    return RandomSessionResponse(
+        session=ChatSessionOut.model_validate(session).model_dump(),
+        case=CaseService.public_case(case),
+        entry_animation="hospital_room_vertical",
+        case_source="generated",
+    )
+
+
+@router.get("/sessions", response_model=list[SessionHistoryItem])
+def list_sessions(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    sessions = list(
+        db.scalars(
+            select(ChatSession)
+            .where(ChatSession.user_id == current_user.id)
+            .order_by(ChatSession.updated_at.desc(), ChatSession.id.desc())
+        ).all()
+    )
+    items: list[SessionHistoryItem] = []
+    for s in sessions:
+        case = CaseService.get_case(s.case_id) or {}
+        latest_score = db.scalar(
+            select(func.max(DiagnosisAttempt.total_score)).where(DiagnosisAttempt.session_id == s.id)
+        )
+        items.append(
+            SessionHistoryItem(
+                session_id=s.id,
+                case_id=s.case_id,
+                case_title=case.get("title"),
+                status=s.status,
+                created_at=s.created_at,
+                updated_at=s.updated_at,
+                latest_total_score=float(latest_score) if latest_score is not None else None,
+            )
+        )
+    return items
+
+
+@router.get("/sessions/{session_id}", response_model=ChatSessionOut)
+def get_session(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    session = ChatService.get_session_for_user(db, session_id, current_user)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    session.messages = ChatService.list_messages(db, session.id)  # type: ignore[attr-defined]
+    return session
+
+
+@router.post("/sessions/{session_id}/messages", response_model=ChatTurnResponse)
+async def send_message(
+    session_id: int,
+    payload: MessageCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    session = ChatService.get_session_for_user(db, session_id, current_user)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session.status != "active":
+        raise HTTPException(status_code=400, detail="Session is not active")
+
+    user_msg, assistant_msg, memory_items, case_context = await ChatService.handle_student_message(
+        db, session=session, user=current_user, content=payload.content
+    )
+    return ChatTurnResponse(
+        session_id=session.id,
+        user_message=user_msg,
+        assistant_message=assistant_msg,
+        memory_context_used=memory_items,
+        case_context_used=case_context,
+    )
+
+
+@router.post("/sessions/{session_id}/diagnosis", response_model=DiagnosisAttemptOut)
+async def submit_diagnosis(
+    session_id: int,
+    payload: DiagnosisSubmit,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    session = ChatService.get_session_for_user(db, session_id, current_user)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session.status == "submitted":
+        raise HTTPException(status_code=400, detail="Diagnosis already submitted for this session")
+
+    attempt = await ScoringService.evaluate_and_record_attempt(
+        db,
+        session=session,
+        user=current_user,
+        submitted_diagnosis=payload.diagnosis,
+    )
+    return attempt

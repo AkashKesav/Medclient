@@ -1,0 +1,53 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: medchat-postgres
+    environment:
+      POSTGRES_USER: medchat
+      POSTGRES_PASSWORD: medchat
+      POSTGRES_DB: medchat
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medchat -d medchat"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: medchat-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  dgraph-zero:
+    image: dgraph/dgraph:latest
+    container_name: medchat-dgraph-zero
+    command: dgraph zero --my=dgraph-zero:5080
+    ports:
+      - "5080:5080"
+      - "6080:6080"
+    volumes:
+      - dgraph_data:/dgraph
+
+  dgraph-alpha:
+    image: dgraph/dgraph:latest
+    container_name: medchat-dgraph-alpha
+    command: dgraph alpha --my=dgraph-alpha:7080 --zero=dgraph-zero:5080 --security whitelist=0.0.0.0/0
+    ports:
+      - "8080:8080"
+      - "9080:9080"
+    volumes:
+      - dgraph_data:/dgraph
+    depends_on:
+      - dgraph-zero
+
+volumes:
+  postgres_data:
+  qdrant_data:
+  dgraph_data:
