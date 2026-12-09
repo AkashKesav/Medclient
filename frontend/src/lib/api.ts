@@ -13,12 +13,38 @@ export function clearToken() {
   localStorage.removeItem(TOKEN_KEY);
 }
 
+const FIELD_LABELS: Record<string, string> = {
+  password: "Password",
+  email: "Email",
+  name: "Name",
+  role: "Role",
+  diagnosis: "Diagnosis",
+  content: "Message",
+};
+
+/** Turn a FastAPI/Pydantic validation error into a sentence a student can act on. */
+function humanizeValidationError(d: any): string {
+  const field: string = Array.isArray(d?.loc) ? String(d.loc[d.loc.length - 1]) : "";
+  const label = FIELD_LABELS[field] || (field ? field.charAt(0).toUpperCase() + field.slice(1) : "");
+  const raw: string = String(d?.msg || "");
+
+  // Pydantic emits "String should have at most 128 characters" with no field context.
+  const atMost = raw.match(/at most (\d+) char/i);
+  if (atMost) return `${label || "This field"} must be ${atMost[1]} characters or fewer.`;
+  const atLeast = raw.match(/at least (\d+) char/i);
+  if (atLeast) return `${label || "This field"} must be at least ${atLeast[1]} characters.`;
+  if (/valid email/i.test(raw)) return "Enter a valid email address.";
+  if (/field required/i.test(raw)) return `${label || "A required field"} is missing.`;
+
+  return label ? `${label}: ${raw}` : raw || "That request was rejected.";
+}
+
 async function parseError(res: Response): Promise<ApiError> {
   let detail = `Request failed (${res.status})`;
   try {
     const data = await res.json();
     if (typeof data?.detail === "string") detail = data.detail;
-    else if (Array.isArray(data?.detail)) detail = data.detail.map((d: any) => d.msg || JSON.stringify(d)).join(", ");
+    else if (Array.isArray(data?.detail)) detail = data.detail.map(humanizeValidationError).join(" ");
   } catch {
     // ignore
   }

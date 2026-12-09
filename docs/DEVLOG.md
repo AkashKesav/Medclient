@@ -849,3 +849,13 @@ composer and diagnosis form enabled — every request would 409. Two causes: the
 - New-user empty states verified via the public tunnel: dashboard ("No attempts yet"),
   history ("No chats yet"), patterns ("No score trend yet") all render guidance rather than
   blanks or NaN.
+
+### Third pass
+- **Raw Pydantic messages shown to students.** Registering with a 130-character password
+  displayed `String should have at most 128 characters` — the FastAPI validation `msg` verbatim,
+  with no indication of *which* field. `parseError` now maps validation errors to sentences with
+  the field name: "Password must be 128 characters or fewer.", "Enter a valid email address.",
+  etc. Verified in the browser after the change.
+- Client-side register validation confirmed working: mismatched passwords ("Passwords do not
+  match."), short password ("Password must be at least 6 characters."), empty name (native
+  "Please fill out this field."), invalid email (native message) — none of them hit the API.
