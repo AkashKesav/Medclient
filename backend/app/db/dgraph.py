@@ -60,6 +60,10 @@ class DgraphStore:
         self._stub: pydgraph.DgraphClientStub | None = None
 
     def connect(self) -> None:
+        if not (self.settings.dgraph_addr or "").strip():
+            logger.info("Dgraph address not configured; using fallback case data / degraded identity sync.")
+            self.client = None
+            return
         try:
             self._stub = pydgraph.DgraphClientStub(self.settings.dgraph_addr)
             self.client = pydgraph.DgraphClient(self._stub)

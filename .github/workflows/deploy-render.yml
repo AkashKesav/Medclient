@@ -1,0 +1,74 @@
+﻿name: Deploy to Render
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: render-deploy-main
+  cancel-in-progress: false
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Backend deps
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest
+
+      - name: Backend tests
+        working-directory: backend
+        run: python -m pytest tests -q
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend build (validation)
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'http://localhost:8000' }}
+        run: |
+          npm ci
+          npm run build
+
+  deploy-render:
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Trigger Render deploy hooks (optional)
+        env:
+          RENDER_DEPLOY_HOOK_API: ${{ secrets.RENDER_DEPLOY_HOOK_API }}
+          RENDER_DEPLOY_HOOK_WEB: ${{ secrets.RENDER_DEPLOY_HOOK_WEB }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RENDER_DEPLOY_HOOK_API:-}" ] || [ -z "${RENDER_DEPLOY_HOOK_WEB:-}" ]; then
+            echo "Render deploy hook secrets not configured; skipping hook trigger."
+            echo "Set GitHub Actions secrets RENDER_DEPLOY_HOOK_API and RENDER_DEPLOY_HOOK_WEB to enable hook-based CD."
+            echo "If Render auto-deploy is enabled, the git push already triggered deploys."
+            exit 0
+          fi
+          echo "Triggering API deploy..."
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_API"
+          echo
+          echo "Triggering frontend deploy..."
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_WEB"
+          echo
+          echo "Render deploy hooks triggered."

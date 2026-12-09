@@ -1,6 +1,7 @@
-export type ApiError = { status: number; detail: string };
+﻿export type ApiError = { status: number; detail: string };
 
 const TOKEN_KEY = "medchat_token";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY);
@@ -34,7 +35,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  const res = await fetch(path, { ...init, headers });
+  const url = path.startsWith("http") ? path : `${API_BASE}${path}`;
+  const res = await fetch(url, { ...init, headers });
   if (!res.ok) {
     const err = await parseError(res);
     if (res.status === 401) clearToken();
@@ -108,4 +110,3 @@ export function getPatterns() {
 export function getCase(caseId: string) {
   return api<any>(`/api/v1/cases/${encodeURIComponent(caseId)}`);
 }
-

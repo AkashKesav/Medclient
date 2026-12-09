@@ -25,8 +25,19 @@ class Settings(BaseSettings):
     debug: bool = True
     api_v1_prefix: str = "/api/v1"
     cors_origins: str = "http://localhost:3000,http://localhost:5173"
+    cors_origin_regex: str = r"https://.*\.onrender\.com$"
 
     database_url: str = "postgresql+psycopg://medchat:medchat@localhost:5432/medchat"
+
+    @field_validator("database_url")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        # Render may provide postgres:// or postgresql://; SQLAlchemy + psycopg(v3) expects postgresql+psycopg://
+        if value.startswith("postgres://"):
+            return "postgresql+psycopg://" + value[len("postgres://"):]
+        if value.startswith("postgresql://"):
+            return "postgresql+psycopg://" + value[len("postgresql://"):]
+        return value
     auto_create_tables: bool = True  # Dev convenience; prefer Alembic migrations in production.
 
     jwt_secret_key: str = "change-me-in-production"
@@ -48,13 +59,13 @@ class Settings(BaseSettings):
     # App behavior
     env_file_override: bool = False  # when true, .env values override process env vars
 
-    qdrant_url: str = "http://localhost:6333"
+    qdrant_url: str = ""
     qdrant_api_key: str = ""
     qdrant_collection: str = "medical_chat_memory"
     qdrant_vector_size: int = 1536
     memory_top_k: int = 5
 
-    dgraph_addr: str = "localhost:9080"
+    dgraph_addr: str = ""
 
     score_diagnosis_weight: float = 0.6
     score_process_weight: float = 0.4

@@ -17,6 +17,10 @@ class QdrantMemoryStore:
         self.client: QdrantClient | None = None
 
     def connect(self) -> None:
+        if not (self.settings.qdrant_url or "").strip():
+            logger.info("Qdrant URL not configured; memory features disabled.")
+            self.client = None
+            return
         try:
             self.client = QdrantClient(url=self.settings.qdrant_url, api_key=self.settings.qdrant_api_key or None)
             self._ensure_collection()
