@@ -26,17 +26,21 @@ def get_summary(db: Session = Depends(get_db), current_user: User = Depends(get_
         ).all()
     )
 
-    # Show only attempts a model actually evaluated. A heuristic-fallback or failed evaluation
-    # is synthesized/empty and would otherwise be presented as the student's "previous score".
+    # The student's own attempt count must be honest: every submission counts, including ones
+    # the model could not evaluate. Average/best, however, are computed only from attempts the
+    # model actually scored, so a heuristic number is never shown as a measured result.
+    all_attempts = attempts
     attempts = [
-        a for a in attempts
+        a for a in all_attempts
         if ScoringService.attempt_is_model_scored({**(a.rubric_json or {}), "feedback": a.feedback})
     ]
 
+    scored = attempts
     stats = DashboardStats(
-        attempts_count=len(attempts),
-        average_score=round(sum(a.total_score for a in attempts) / len(attempts), 2) if attempts else 0.0,
-        best_score=round(max((a.total_score for a in attempts), default=0.0), 2),
+        attempts_count=len(all_attempts),
+        scored_attempts_count=len(scored),
+        average_score=round(sum(a.total_score for a in scored) / len(scored), 2) if scored else 0.0,
+        best_score=round(max((a.total_score for a in scored), default=0.0), 2),
     )
 
     # Resolve all referenced cases in one Dgraph round-trip instead of one per attempt.

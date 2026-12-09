@@ -103,7 +103,7 @@ export type DashboardSummary = {
     attempt_id: number; session_id: number; case_id: string; case_title?: string | null;
     total_score: number; diagnosis_score: number; process_score: number; feedback: string; created_at: string;
   };
-  stats: { attempts_count: number; average_score: number; best_score: number };
+  stats: { attempts_count: number; average_score: number; best_score: number; scored_attempts_count?: number };
   recent_attempts: Array<any>;
 };
 

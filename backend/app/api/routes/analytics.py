@@ -93,4 +93,5 @@ def get_patterns(db: Session = Depends(get_db), current_user: User = Depends(get
         common_mistakes=common_mistakes,
         strengths=strengths,
         score_trend=trend,
+        total_attempts_submitted=len(attempts),
     )

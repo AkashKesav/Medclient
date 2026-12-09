@@ -64,6 +64,11 @@ export default function DashboardPage() {
   }
 
   const prev = summary?.previous_score;
+  // Average/best only cover model-scored attempts, so distinguish "nothing scored yet" from
+  // a genuine zero rather than showing a misleading 0.
+  const scoredCount = summary?.stats.scored_attempts_count ?? summary?.stats.attempts_count ?? 0;
+  const totalCount = summary?.stats.attempts_count ?? 0;
+  const unscoredCount = Math.max(0, totalCount - scoredCount);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f7f6fb]">
@@ -107,10 +112,18 @@ export default function DashboardPage() {
                   <ScoreBar label="Process score" value={prev.process_score} color="bg-teal-500" />
                   <div className="grid sm:grid-cols-2 gap-3 pt-1">
                     <MiniStat label="Attempts" value={String(summary?.stats.attempts_count ?? 0)} />
-                    <MiniStat label="Average" value={String(Math.round(summary?.stats.average_score ?? 0))} />
+                    <MiniStat label="Average" value={scoredCount > 0 ? String(Math.round(summary?.stats.average_score ?? 0)) : "—"} />
                   </div>
                   {prev.feedback && <p className="text-sm text-slate-600 line-clamp-2"><span className="font-medium text-slate-700">Feedback: </span>{prev.feedback}</p>}
                 </div>
+              </div>
+            ) : totalCount > 0 ? (
+              <div className="mt-8 rounded-2xl border border-amber-200 bg-amber-50 p-8 text-center">
+                <p className="text-amber-900 font-medium">No scored attempts yet</p>
+                <p className="text-amber-800/80 mt-1 text-sm">
+                  You have submitted {totalCount === 1 ? "1 attempt" : `${totalCount} attempts`}, but the AI evaluator
+                  did not return a usable result for {totalCount === 1 ? "it" : "them"}, so there is no score to show.
+                </p>
               </div>
             ) : (
               <div className="mt-8 rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center">
@@ -139,9 +152,23 @@ export default function DashboardPage() {
 
         <div className="grid md:grid-cols-3 gap-4">
           <MiniStatCard label="Total attempts" value={String(summary?.stats.attempts_count ?? 0)} hint="Completed diagnosis submissions" />
-          <MiniStatCard label="Average score" value={`${Math.round(summary?.stats.average_score ?? 0)}`} hint="Across all attempts" />
-          <MiniStatCard label="Best score" value={`${Math.round(summary?.stats.best_score ?? 0)}`} hint="Your highest total score" />
+          <MiniStatCard
+            label="Average score"
+            value={scoredCount > 0 ? `${Math.round(summary?.stats.average_score ?? 0)}` : "—"}
+            hint={scoredCount > 0 ? "Across all scored attempts" : "No AI-scored attempts yet"}
+          />
+          <MiniStatCard
+            label="Best score"
+            value={scoredCount > 0 ? `${Math.round(summary?.stats.best_score ?? 0)}` : "—"}
+            hint={scoredCount > 0 ? "Your highest total score" : "No AI-scored attempts yet"}
+          />
         </div>
+        {unscoredCount > 0 && (
+          <p className="mt-3 text-xs text-amber-700">
+            {unscoredCount} of your {summary?.stats.attempts_count} attempts could not be evaluated by the AI
+            evaluator, so they are not included in the average or best score.
+          </p>
+        )}
       </div>
 
       {/* Bottom chat bar */}
