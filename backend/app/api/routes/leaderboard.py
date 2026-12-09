@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_user
@@ -12,13 +12,23 @@ router = APIRouter(prefix="/leaderboard", tags=["leaderboard"])
 
 
 def _model_scored():
-    """Exclude attempts whose scores were produced by the local heuristic fallback.
+    """Exclude attempts whose scores were not produced by a successful model evaluation.
 
-    `rubric_json->>'score_source'` is text, so this works on Postgres without relying on
-    JSON boolean coercion. A missing key yields NULL, which the filter keeps, so attempts
-    written before the flag existed stay counted.
+    Three cases, all expressed in SQL so the filter applies before grouping:
+    - explicit `score_source = deterministic_fallback` (current rows),
+    - explicit `degraded = true`,
+    - pre-flag rows whose failure feedback reveals the evaluator never succeeded
+      ("Automatic evaluation failed to parse", the generic fallback text, or empty).
     """
-    return func.coalesce(DiagnosisAttempt.rubric_json.op("->>")("score_source"), "") != "deterministic_fallback"
+    feedback = func.lower(func.coalesce(DiagnosisAttempt.feedback, ""))
+    return and_(
+        func.coalesce(DiagnosisAttempt.rubric_json.op("->>")("score_source"), "") != "deterministic_fallback",
+        func.coalesce(DiagnosisAttempt.rubric_json.op("->>")("degraded"), "false") != "true",
+        ~feedback.like("%automatic evaluation failed%"),
+        ~feedback.like("%automatic evaluator fallback%"),
+        feedback != "",
+        func.coalesce(DiagnosisAttempt.feedback, "") != "No feedback provided.",
+    )
 
 
 @router.get("", response_model=list[LeaderboardEntry])

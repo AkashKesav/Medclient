@@ -70,18 +70,31 @@ class ScoringService:
 
     @staticmethod
     def attempt_is_model_scored(rubric_json: Any) -> bool:
-        """True when an attempt's scores came from the model rather than local heuristics.
+        """True when an attempt's scores came from the model rather than a failed evaluation.
 
         Single source of truth so leaderboard, dashboard and analytics cannot drift: a
-        synthesized fallback score must never be presented as a measured result.
+        synthesized or failed score must never be presented as a measured result.
+
+        Rows written before the `score_source` flag existed are recognised by their failure
+        feedback ("Automatic evaluation failed to parse", the generic fallback text), which is
+        how the pre-flag fabricated attempts identify themselves.
         """
         if not isinstance(rubric_json, dict):
-            return True  # pre-flag rows: assume model-scored
+            return True  # pre-flag rows with no dict payload: assume model-scored
         if rubric_json.get("degraded") is True:
             return False
         if rubric_json.get("score_source") == "deterministic_fallback":
             return False
+        feedback = str(rubric_json.get("feedback") or "").lower()
+        if "automatic evaluation failed" in feedback or "automatic evaluator fallback" in feedback:
+            return False
         return True
+
+    @staticmethod
+    def attempt_failed_to_parse(feedback: str | None) -> bool:
+        """Legacy marker for attempts whose evaluator never produced a usable result."""
+        text = str(feedback or "").strip().lower()
+        return text in {"automatic evaluation failed to parse. please review manually.", ""}
 
     @staticmethod
     def _ensure_rubric_dimensions(parsed: dict[str, Any], *, process_score: float) -> dict[str, Any]:

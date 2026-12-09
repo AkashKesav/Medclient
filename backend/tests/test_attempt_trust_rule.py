@@ -25,3 +25,14 @@ def test_pre_flag_rows_default_to_trusted():
 def test_non_dict_payload_defaults_to_trusted():
     assert check(None) is True
     assert check("oops") is True
+
+
+def test_legacy_failed_evaluation_is_not_trusted():
+    """Rows written before the flags existed identify themselves via failure feedback."""
+    assert check({"feedback": "Automatic evaluation failed to parse. Please review manually."}) is False
+    assert check({"feedback": "Automatic evaluator fallback was used because the model response was unavailable."}) is False
+
+
+def test_genuine_feedback_is_trusted():
+    """A real evaluation must keep counting even without the new flags."""
+    assert check({"feedback": "The student correctly diagnosed acute appendicitis."}) is True

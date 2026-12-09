@@ -36,7 +36,10 @@ def get_patterns(db: Session = Depends(get_db), current_user: User = Depends(get
 
     # Only trust attempts a model actually evaluated. Heuristic-fallback scores are
     # synthesized locally, so counting or trending them presents invented numbers as results.
-    trusted = [a for a in attempts if ScoringService.attempt_is_model_scored(a.rubric_json)]
+    trusted = [
+        a for a in attempts
+        if ScoringService.attempt_is_model_scored({**(a.rubric_json or {}), "feedback": a.feedback})
+    ]
 
     for a in trusted:
         rubric = a.rubric_json or {}

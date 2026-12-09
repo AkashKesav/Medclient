@@ -26,9 +26,12 @@ def get_summary(db: Session = Depends(get_db), current_user: User = Depends(get_
         ).all()
     )
 
-    # Show only attempts a model actually evaluated. A heuristic-fallback score is synthesized
-    # locally and would otherwise be presented as the student's "previous score".
-    attempts = [a for a in attempts if ScoringService.attempt_is_model_scored(a.rubric_json)]
+    # Show only attempts a model actually evaluated. A heuristic-fallback or failed evaluation
+    # is synthesized/empty and would otherwise be presented as the student's "previous score".
+    attempts = [
+        a for a in attempts
+        if ScoringService.attempt_is_model_scored({**(a.rubric_json or {}), "feedback": a.feedback})
+    ]
 
     stats = DashboardStats(
         attempts_count=len(attempts),
