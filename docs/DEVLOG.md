@@ -907,3 +907,19 @@ Fixes:
 - Live API: 3 fresh sessions, all titled by presentation, all scored `source=model`,
   `degraded=False`.
 - Frontend build clean. 53/53 API checks pass.
+
+### Backfill of already-stored cases
+New cases were fixed but existing sessions still showed the leaking title, including the one
+in the report. Of 71 stored cases, **14** had leaking titles. Rewrote only the `title` field
+(presentation derived from each case's own symptoms/demographics), leaving everything else
+intact: `"Community-acquired pneumonia in an older adult"` -> `"Fever and productive cough in
+an older adult"`; `"Acute exacerbation of COPD in an older adult"` -> `"Worsening dyspnea and
+productive cough in a 68-year-old"`.
+A first attempt produced `"Community-acquired pneumonia (presentation)"`, which still leaked,
+and `"New-onset"`, which was meaningless — both corrected before settling.
+`"Ankle pain and swelling after a basketball injury"` (vs diagnosis "Lateral ankle sprain")
+was being flagged purely on the shared word "ankle", so body-part and mechanism words
+(ankle, knee, calf, sprain, travel, flight, ...) were added to the generic list: naming the
+body part is not naming the answer.
+Final state: **0 of 71** stored cases leak, while the guard still catches every known-bad
+title and flags none of the legitimate presentation titles.

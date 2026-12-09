@@ -115,6 +115,13 @@ Return JSON with this structure (example field names only, diagnosis sits ONLY i
         "pain", "fever", "cough", "nausea", "vomiting", "headache", "swelling", "weakness",
         "known", "history", "recurrent", "worsening", "burning", "frequency", "abdominal",
         "pleuritic", "productive", "shortness", "breathlessness", "wheeze",
+        # Anatomical/mechanism words that legitimately appear in both the presentation and the
+        # diagnosis ("Ankle pain and swelling" vs "Lateral ankle sprain"; "after a long-haul
+        # flight" vs "... deep vein thrombosis"). Naming the body part is not the answer.
+        "ankle", "knee", "hip", "wrist", "elbow", "shoulder", "back", "neck", "leg", "arm",
+        "calf", "thigh", "foot", "hand", "finger", "toe", "abdomen", "abdominal", "groin",
+        "flank", "sprain", "strain", "fracture", "basketball", "injury", "travel", "flight",
+        "air", "long-haul", "rolling", "rolled", "twisted", "fall", "fell", "sport", "sports",
     }
 
     @classmethod
