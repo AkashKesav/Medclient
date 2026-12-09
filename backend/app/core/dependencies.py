@@ -17,7 +17,16 @@ def get_current_user(
     if not payload or not payload.get("sub"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
 
-    user_id = int(payload["sub"])
+    # A signed token whose subject is not a valid integer id is malformed, not a server
+    # error. int() succeeded on out-of-range values but the database rejected them, which
+    # surfaced as a 500 rather than 401.
+    try:
+        user_id = int(payload["sub"])
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    if not 1 <= user_id <= 2_147_483_647:  # Postgres integer id range
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")

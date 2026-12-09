@@ -17,7 +17,10 @@ class AuthService:
         user = User(
             email=payload.email.lower().strip(),
             name=payload.name.strip(),
-            role=payload.role,
+            # Never trust the request for privilege. Even though UserCreate now rejects
+            # non-student roles, the assignment is hard-coded so any future schema change
+            # cannot silently reintroduce self-assigned admin accounts.
+            role="student",
             hashed_password=get_password_hash(payload.password),
         )
         db.add(user)

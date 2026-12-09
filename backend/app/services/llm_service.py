@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 # Set whenever the most recent generate() call had to fall back. Services read this
 # to tell the client the output is degraded rather than a real model response.
 _last_fallback_reason: str | None = None
+# True when the provider stopped because it hit max_tokens, so the content is incomplete.
+_last_truncated: bool = False
 
 
 def take_fallback_reason() -> str | None:
@@ -20,6 +22,13 @@ def take_fallback_reason() -> str | None:
     global _last_fallback_reason
     reason, _last_fallback_reason = _last_fallback_reason, None
     return reason
+
+
+def take_truncated() -> bool:
+    """Return whether the most recent generate() call was cut off by max_tokens."""
+    global _last_truncated
+    value, _last_truncated = _last_truncated, False
+    return value
 
 
 class LLMService:
@@ -72,8 +81,9 @@ class LLMService:
         Falls back to a deterministic local response when no API key is configured,
         so the boilerplate can be exercised locally without external credentials.
         """
-        global _last_fallback_reason
+        global _last_fallback_reason, _last_truncated
         _last_fallback_reason = None
+        _last_truncated = False
         if not self.is_configured:
             _last_fallback_reason = "unconfigured"
             return self._fallback_response(messages, reason="unconfigured")
@@ -109,6 +119,7 @@ class LLMService:
                 data = resp.json()
             content = self._extract_content(data)
             if content:
+                _last_truncated = self._is_truncated(data)
                 return content
             # Some reasoning models may consume tokens for reasoning and return empty content.
             # Retry once with higher max_tokens and an explicit format nudge.
@@ -127,6 +138,7 @@ class LLMService:
                 data = resp.json()
             content = self._extract_content(data)
             if content:
+                _last_truncated = self._is_truncated(data)
                 return content
             # If provider ignores response_format, retry without it.
             if response_format and "response_format" in retry_payload:
@@ -137,6 +149,7 @@ class LLMService:
                     data = resp.json()
                 content = self._extract_content(data)
                 if content:
+                    _last_truncated = self._is_truncated(data)
                     return content
             logger.warning("OpenRouter returned empty content; using local fallback.")
             _last_fallback_reason = "empty_content"
@@ -145,6 +158,14 @@ class LLMService:
             logger.warning("OpenRouter call failed, using local fallback: %s", exc)
             _last_fallback_reason = "provider_error"
             return self._fallback_response(messages, reason="provider_error")
+
+    @staticmethod
+    def _is_truncated(data: dict[str, Any]) -> bool:
+        """True when the provider stopped at max_tokens, so the content may be incomplete."""
+        try:
+            return data["choices"][0].get("finish_reason") == "length"
+        except Exception:  # noqa: BLE001
+            return False
 
     def _extract_content(self, data: dict[str, Any]) -> str:
         try:

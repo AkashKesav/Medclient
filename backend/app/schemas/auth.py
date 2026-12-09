@@ -7,7 +7,10 @@ class UserCreate(BaseModel):
     email: EmailStr
     name: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=6, max_length=128)
-    role: str = Field(default="student", pattern="^(student|admin)$")
+    # Public self-registration must not be able to choose its own role: accepting
+    # "admin" here let any anonymous caller create an admin account. Privileged roles
+    # are assigned server-side, never from request input.
+    role: str = Field(default="student", pattern="^(student)$")
 
 
 class UserLogin(BaseModel):

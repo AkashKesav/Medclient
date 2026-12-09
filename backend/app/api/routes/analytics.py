@@ -11,6 +11,7 @@ from app.db.postgres import get_db
 from app.models.attempt import DiagnosisAttempt
 from app.models.user import User
 from app.schemas.dashboard import PatternItem, PatternsResponse
+from app.services.scoring_service import ScoringService
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
@@ -33,13 +34,19 @@ def get_patterns(db: Session = Depends(get_db), current_user: User = Depends(get
     mistake_counter: Counter[str] = Counter()
     strength_counter: Counter[str] = Counter()
 
-    for a in attempts:
+    # Only trust attempts a model actually evaluated. Heuristic-fallback scores are
+    # synthesized locally, so counting or trending them presents invented numbers as results.
+    trusted = [a for a in attempts if ScoringService.attempt_is_model_scored(a.rubric_json)]
+
+    for a in trusted:
         rubric = a.rubric_json or {}
-        # support either nested {"rubric": {...}} or direct rubric map
         rubric_map = rubric.get("rubric") if isinstance(rubric.get("rubric"), dict) else rubric
         if isinstance(rubric_map, dict):
             for k, v in rubric_map.items():
                 if isinstance(v, dict) and "score" in v:
+                    comment = str(v.get("comment") or "")
+                    if "backfilled" in comment.lower():
+                        continue
                     try:
                         area_totals.setdefault(k, []).append(float(v.get("score", 0)))
                     except Exception:
@@ -74,11 +81,11 @@ def get_patterns(db: Session = Depends(get_db), current_user: User = Depends(get
             "diagnosis_score": a.diagnosis_score,
             "process_score": a.process_score,
         }
-        for a in attempts[-10:]
+        for a in trusted[-10:]
     ]
 
     return PatternsResponse(
-        total_attempts=len(attempts),
+        total_attempts=len(trusted),
         weak_areas=weak_items,
         common_mistakes=common_mistakes,
         strengths=strengths,

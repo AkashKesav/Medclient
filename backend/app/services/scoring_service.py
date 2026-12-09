@@ -13,7 +13,7 @@ from app.models.attempt import DiagnosisAttempt
 from app.models.chat import ChatSession, Message
 from app.models.user import User
 from app.services.case_service import CaseService
-from app.services.llm_service import llm_service, take_fallback_reason
+from app.services.llm_service import llm_service, take_fallback_reason, take_truncated
 from app.services.memory_service import MemoryService
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,13 @@ class RubricCriterion(BaseModel):
 
 
 class EvaluatorResult(BaseModel):
+    """Validated evaluator output.
+
+    Scores default to 0 so a partial-but-genuine response still validates, but a result
+    with no substantive content must be rejected explicitly via `is_substantive`. Otherwise
+    Pydantic's defaults silently manufacture a plausible-looking 0/100 attempt.
+    """
+
     is_correct: bool = False
     diagnosis_score: float = Field(default=0, ge=0, le=100)
     process_score: float = Field(default=0, ge=0, le=100)
@@ -34,6 +41,21 @@ class EvaluatorResult(BaseModel):
     rubric: dict[str, Any] = Field(default_factory=dict)
     strengths: list[str] = Field(default_factory=list)
     areas_for_improvement: list[str] = Field(default_factory=list)
+
+    def is_substantive(self) -> bool:
+        """True only when the evaluator actually said something.
+
+        A truncated or hollow provider response can still be syntactically valid JSON —
+        {"is_correct": true, "diagnosis_score": 92} parses fine — and would otherwise be
+        accepted with every missing field defaulted. Treat "no feedback AND no rubric
+        scores" as a failed evaluation.
+        """
+        has_feedback = bool(str(self.feedback or "").strip())
+        has_rubric_scores = any(
+            isinstance(v, dict) and isinstance(v.get("score"), (int, float))
+            for v in (self.rubric or {}).values()
+        )
+        return has_feedback or has_rubric_scores
 
 
 class ScoringService:
@@ -45,6 +67,21 @@ class ScoringService:
         "efficiency_focus",
         "diagnosis_accuracy",
     )
+
+    @staticmethod
+    def attempt_is_model_scored(rubric_json: Any) -> bool:
+        """True when an attempt's scores came from the model rather than local heuristics.
+
+        Single source of truth so leaderboard, dashboard and analytics cannot drift: a
+        synthesized fallback score must never be presented as a measured result.
+        """
+        if not isinstance(rubric_json, dict):
+            return True  # pre-flag rows: assume model-scored
+        if rubric_json.get("degraded") is True:
+            return False
+        if rubric_json.get("score_source") == "deterministic_fallback":
+            return False
+        return True
 
     @staticmethod
     def _ensure_rubric_dimensions(parsed: dict[str, Any], *, process_score: float) -> dict[str, Any]:
@@ -214,9 +251,19 @@ class ScoringService:
         session: ChatSession,
         user: User,
         submitted_diagnosis: str,
-    ) -> DiagnosisAttempt:
+    ) -> DiagnosisAttempt | None:
         settings = get_settings()
-        case = CaseService.get_case(session.case_id) or {"case_id": session.case_id, "diagnosis": "Unknown"}
+        # Refuse to score against a phantom case. The previous behaviour substituted
+        # {"diagnosis": "Unknown"} and produced a confident score for a submission that was
+        # never actually evaluated. Returning None lets the route report a clear error.
+        case = CaseService.get_case(session.case_id, db=db)
+        if not case or not str(case.get("diagnosis") or "").strip():
+            logger.error(
+                "Scoring aborted: case %s for session %s could not be resolved (Dgraph/cache/persist).",
+                session.case_id,
+                session.id,
+            )
+            return None
         case_context = CaseService.get_case_context_for_prompt(case)
 
         messages = list(
@@ -300,39 +347,59 @@ STUDENT SUBMITTED DIAGNOSIS:
                 {"role": "user", "content": prompt},
             ],
             temperature=0.1,
-            max_tokens=1600,
+            max_tokens=2600,
             response_format={"type": "json_object"},
         )
         fallback_reason = take_fallback_reason()
+        truncated = take_truncated()
+        if truncated:
+            logger.warning("Evaluator output hit max_tokens (incomplete JSON); retrying with a larger budget.")
 
         parsed: dict[str, Any] | None = None
+        # A truncated response cannot be valid JSON, so don't waste a repair call on it:
+        # re-ask with a bigger budget instead. This is the common failure with reasoning
+        # models, which spend most of the budget before emitting the answer.
+        if truncated:
+            raw = await llm_service.generate(
+                [
+                    {"role": "system", "content": "You are a strict but fair clinical education evaluator. Output valid JSON only."},
+                    {"role": "user", "content": prompt + "\n\nBe concise: short feedback, one short comment per rubric area."},
+                ],
+                temperature=0.1,
+                max_tokens=5000,
+                response_format={"type": "json_object"},
+            )
+            fallback_reason = take_fallback_reason() or fallback_reason
+            truncated = take_truncated()
+
         try:
             parsed = ScoringService._parse_json_object(raw)
         except Exception:
-            # One repair attempt: ask model to convert to valid JSON only.
-            try:
-                repair_prompt = (
-                    "Convert the following evaluator output into VALID JSON ONLY matching the required schema. "
-                    "No markdown, no commentary.\n\nOUTPUT:\n" + raw[:6000]
-                )
-                repaired = await llm_service.generate(
-                    [
-                        {"role": "system", "content": "You output strict JSON only."},
-                        {"role": "user", "content": repair_prompt},
-                    ],
-                    temperature=0.0,
-                    max_tokens=1200,
-                    response_format={"type": "json_object"},
-                )
-                parsed = ScoringService._parse_json_object(repaired)
-            except Exception:
-                logger.warning("Failed to parse/repair scoring JSON; using deterministic fallback. Raw: %s", raw[:500])
-                parsed = ScoringService._deterministic_fallback_result(
-                    case=case,
-                    submitted_diagnosis=submitted_diagnosis,
-                    transcript=transcript,
-                    question_count=question_count,
-                )
+            # A repair pass is only worth attempting when the output looks like truncated
+            # JSON. If the model never emitted an opening brace there is nothing to repair.
+            if "{" not in (raw or ""):
+                logger.warning("Evaluator output had no JSON object at all; using deterministic fallback.")
+                parsed = None
+            else:
+                try:
+                    repair_prompt = (
+                        "Convert the following evaluator output into VALID JSON ONLY matching the required schema. "
+                        "Keep only what is present; do not invent scores that are missing. "
+                        "No markdown, no commentary.\n\nOUTPUT:\n" + raw[:6000]
+                    )
+                    repaired = await llm_service.generate(
+                        [
+                            {"role": "system", "content": "You output strict JSON only."},
+                            {"role": "user", "content": repair_prompt},
+                        ],
+                        temperature=0.0,
+                        max_tokens=2600,
+                        response_format={"type": "json_object"},
+                    )
+                    parsed = ScoringService._parse_json_object(repaired)
+                except Exception:
+                    logger.warning("Failed to parse/repair scoring JSON; using deterministic fallback. Raw: %s", raw[:500])
+                    parsed = None
 
         raw_for_record = raw
         if parsed is None:
@@ -342,6 +409,7 @@ STUDENT SUBMITTED DIAGNOSIS:
                 transcript=transcript,
                 question_count=question_count,
             )
+            fallback_reason = fallback_reason or "unparseable"
 
         # If the LLM service returned its generic fallback JSON, replace with deterministic case-aware scoring.
         fb = str((parsed or {}).get("feedback") or "")
@@ -365,6 +433,25 @@ STUDENT SUBMITTED DIAGNOSIS:
                 question_count=question_count,
             )
             result_model = EvaluatorResult.model_validate(parsed2)
+
+        # A syntactically valid but hollow response (truncated JSON, or a model that emitted
+        # only a couple of keys) would otherwise be accepted with every missing field
+        # defaulted to 0/"" — producing a plausible-looking attempt out of nothing.
+        if not result_model.is_substantive():
+            logger.warning(
+                "Evaluator produced no usable content (truncated=%s); using deterministic fallback. Raw tail: %s",
+                truncated,
+                (raw or "")[-300:],
+            )
+            result_model = EvaluatorResult.model_validate(
+                ScoringService._deterministic_fallback_result(
+                    case=case,
+                    submitted_diagnosis=submitted_diagnosis,
+                    transcript=transcript,
+                    question_count=question_count,
+                )
+            )
+            fallback_reason = fallback_reason or "no_content"
 
         diagnosis_score = ScoringService._clamp(result_model.diagnosis_score)
         process_score = ScoringService._clamp(result_model.process_score)
@@ -390,6 +477,8 @@ STUDENT SUBMITTED DIAGNOSIS:
             "ground_truth_diagnosis": case_context.get("ground_truth_diagnosis"),
             # True when the model output was unusable and scores came from local heuristics.
             "degraded": fallback_reason is not None or "Automatic evaluator fallback" in feedback,
+            "score_source": "deterministic_fallback" if fallback_reason else "model",
+            "evaluator_truncated": truncated,
         }
         if raw_for_record:
             rubric_payload["raw_evaluator_output"] = raw_for_record[:4000]
@@ -434,6 +523,10 @@ STUDENT SUBMITTED DIAGNOSIS:
                     "rubric": rubric,
                     "strengths": rubric_payload.get("strengths") or [],
                     "areas_for_improvement": rubric_payload.get("areas_for_improvement") or [],
+                    # Consumers (learner profile, analytics) skip heuristic scores so a
+                    # synthesized number is never treated as a measured result.
+                    "score_source": rubric_payload.get("score_source"),
+                    "degraded": rubric_payload.get("degraded"),
                 },
             },
         )

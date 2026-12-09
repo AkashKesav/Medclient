@@ -17,14 +17,17 @@ DIFFICULTIES = ["beginner", "intermediate"]
 
 class CaseGeneratorService:
     @staticmethod
-    async def generate_random_case(*, exclude_titles: set[str] | None = None) -> dict[str, Any]:
+    async def generate_random_case(
+        *, exclude_titles: set[str] | None = None, db: Any = None
+    ) -> dict[str, Any]:
         """Generate a case on the spot (LLM first, deterministic random fallback)."""
         case = await CaseGeneratorService._generate_with_llm(exclude_titles=exclude_titles)
         if not case:
             case = CaseGeneratorService._generate_fallback(exclude_titles=exclude_titles)
         case.setdefault("case_id", f"case-rand-{uuid.uuid4().hex[:10]}")
-        # Persist best-effort so chat can fetch by case_id later.
-        CaseService.cache_case(case)
+        # Persist so the case still resolves after a restart even if the Dgraph write fails;
+        # otherwise the session later scores against a phantom case.
+        CaseService.cache_case(case, db=db)
         try:
             dgraph_store.upsert_case(case)
         except Exception:

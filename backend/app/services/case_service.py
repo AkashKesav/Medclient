@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from app.db.dgraph import dgraph_store
+from app.models.generated_case import GeneratedCase
 from app.services.case_data import DEFAULT_CASES
+
+logger = logging.getLogger(__name__)
 
 # Process-local cache for generated/random cases (helps when Dgraph is unavailable).
 _GENERATED_CASE_CACHE: dict[str, dict[str, Any]] = {}
@@ -11,25 +18,66 @@ _GENERATED_CASE_CACHE: dict[str, dict[str, Any]] = {}
 
 class CaseService:
     @staticmethod
-    def cache_case(case: dict[str, Any]) -> None:
+    def cache_case(case: dict[str, Any], db: Session | None = None) -> None:
         case_id = str(case.get("case_id") or "").strip()
-        if case_id:
-            _GENERATED_CASE_CACHE[case_id] = case
+        if not case_id:
+            return
+        _GENERATED_CASE_CACHE[case_id] = case
+        if db is not None:
+            CaseService.persist_case(db, case)
 
     @staticmethod
-    def get_case(case_id: str) -> dict[str, Any] | None:
+    def persist_case(db: Session, case: dict[str, Any]) -> bool:
+        """Durably store a non-seed case so it is resolvable after a restart.
+
+        Without this a generated case lived only in the process dict plus Dgraph; if the
+        Dgraph write failed and the process restarted, the session's case_id stopped
+        resolving and scoring silently used `diagnosis: "Unknown"`.
+        """
+        case_id = str(case.get("case_id") or "").strip()
+        if not case_id:
+            return False
+        try:
+            existing = db.scalar(select(GeneratedCase).where(GeneratedCase.case_id == case_id))
+            if existing:
+                existing.payload = case
+            else:
+                db.add(GeneratedCase(case_id=case_id, payload=case))
+            db.commit()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to persist generated case %s: %s", case_id, exc)
+            db.rollback()
+            return False
+
+    @staticmethod
+    def get_case(case_id: str, db: Session | None = None) -> dict[str, Any] | None:
         case = dgraph_store.get_case(case_id)
         if case:
             return case
         if case_id in _GENERATED_CASE_CACHE:
             return _GENERATED_CASE_CACHE[case_id]
+        if db is not None:
+            stored = CaseService._load_persisted_case(db, case_id)
+            if stored:
+                _GENERATED_CASE_CACHE[case_id] = stored
+                return stored
         for item in DEFAULT_CASES:
             if item["case_id"] == case_id:
                 return item
         return None
 
     @staticmethod
-    def get_cases(case_ids: list[str]) -> dict[str, dict[str, Any]]:
+    def _load_persisted_case(db: Session, case_id: str) -> dict[str, Any] | None:
+        try:
+            row = db.scalar(select(GeneratedCase).where(GeneratedCase.case_id == case_id))
+            return dict(row.payload) if row and row.payload else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to load persisted case %s: %s", case_id, exc)
+            return None
+
+    @staticmethod
+    def get_cases(case_ids: list[str], db: Session | None = None) -> dict[str, dict[str, Any]]:
         """Resolve many cases in one Dgraph query instead of one round-trip per id.
 
         `get_case` is a network call, so calling it per row in a history/dashboard list
@@ -49,7 +97,7 @@ class CaseService:
         except Exception:  # noqa: BLE001
             resolved = {}
 
-        # Fall back per id for anything Dgraph did not return (cache / defaults).
+        # Fall back per id for anything Dgraph did not return (persisted / cache / defaults).
         from app.services.case_data import DEFAULT_CASES
 
         defaults = {c["case_id"]: c for c in DEFAULT_CASES}
@@ -58,6 +106,9 @@ class CaseService:
                 continue
             if cid in _GENERATED_CASE_CACHE:
                 resolved[cid] = _GENERATED_CASE_CACHE[cid]
+            elif db is not None and (stored := CaseService._load_persisted_case(db, cid)):
+                resolved[cid] = stored
+                _GENERATED_CASE_CACHE[cid] = stored
             elif cid in defaults:
                 resolved[cid] = defaults[cid]
         return resolved

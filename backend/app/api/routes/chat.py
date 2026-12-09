@@ -56,13 +56,13 @@ async def create_random_session(
     }
     recent_titles = {
         str(c.get("title"))
-        for c in (CaseService.get_case(cid) for cid in recent_case_ids)
+        for c in (CaseService.get_case(cid, db=db) for cid in recent_case_ids)
         if c and c.get("title")
     }
 
     case = None
     for _ in range(4):
-        candidate = await CaseGeneratorService.generate_random_case(exclude_titles=recent_titles)
+        candidate = await CaseGeneratorService.generate_random_case(exclude_titles=recent_titles, db=db)
         cand_title = str(candidate.get('title','')).strip()
         if cand_title not in recent_titles:
             case = candidate
@@ -91,7 +91,7 @@ def list_sessions(
         ).all()
     )
     items: list[SessionHistoryItem] = []
-    cases_by_id = CaseService.get_cases([s.case_id for s in sessions])
+    cases_by_id = CaseService.get_cases([s.case_id for s in sessions], db=db)
     for s in sessions:
         case = cases_by_id.get(s.case_id) or {}
         latest_score = db.scalar(
@@ -147,9 +147,12 @@ async def send_message(
     if session.status != "active":
         raise HTTPException(status_code=400, detail="Session is not active")
 
-    user_msg, assistant_msg, memory_items, case_context, fallback_reason = await ChatService.handle_student_message(
-        db, session=session, user=current_user, content=payload.content
-    )
+    try:
+        user_msg, assistant_msg, memory_items, case_context, fallback_reason = await ChatService.handle_student_message(
+            db, session=session, user=current_user, content=payload.content
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ChatTurnResponse(
         session_id=session.id,
         user_message=user_msg,
@@ -180,4 +183,8 @@ async def submit_diagnosis(
         user=current_user,
         submitted_diagnosis=payload.diagnosis,
     )
+    # 409 rather than 500: the session cannot be scored because its case is gone, which is
+    # a state problem, not a server crash. Better than silently scoring against "Unknown".
+    if attempt is None:
+        raise HTTPException(status_code=409, detail="This session's case is no longer available; it cannot be scored.")
     return attempt

@@ -716,3 +716,77 @@ never used as a filter.
 - Qdrant recall is not filtered by `case_id` (design question, not a defect).
 - No Alembic check in CI that migrations match models.
 - Frontend has no pagination UI for the leaderboard yet.
+
+---
+
+## Entry 019 - 2026-12-09 (scoring fabrication + full bug-class sweep)
+
+### The reported symptom
+A diagnosis showed `Diagnosis 92 / Process 8` with "No feedback provided." and an identical
+`8.0` on all six rubric dimensions. The `8` was **not** hardcoded — it was what the model
+returned for `process_score`, then copied into every rubric dimension by the backfill.
+
+### Root cause: truncated evaluator output accepted as a complete result
+`raw_evaluator_output` was cut mid-JSON (`"process_score": 8`), because the reasoning model
+consumed `max_tokens` before finishing. The flow then:
+1. `_parse_json_object` raised on the incomplete JSON.
+2. The single repair pass returned hollow-but-valid JSON, accepted as real.
+3. `EvaluatorResult` defaulted every missing field to 0/"" — `feedback` -> "No feedback
+   provided.", `rubric` -> `{}` -> all six dimensions backfilled from `process_score`.
+
+Some rows were entirely fabricated: `total 4.0 / diagnosis 0.0 / process 10.0` is nothing
+but Pydantic defaults plus backfill.
+
+Reproduced directly: a 2671-char response ending `"...clinical reasoning` raised
+`JSONDecodeError: Expecting ',' delimiter`.
+
+### Fixes
+- **Truncation detection**: `llm_service` now records `finish_reason == "length"`
+  (`take_truncated()`). The evaluator raises its budget (1600 -> 2600 -> 5000) and asks for a
+  concise rubric rather than spending a repair call on output that cannot be valid JSON.
+- **Hollow results rejected**: `EvaluatorResult.is_substantive()` requires real feedback or
+  rubric scores. A result with neither is discarded and replaced by the deterministic fallback,
+  so scored attempts always carry content.
+- **Honest flags**: `rubric_json` now records `score_source` (`model` /
+  `deterministic_fallback`) and `evaluator_truncated`.
+- **Phantom case refused**: scoring and chat used to substitute
+  `{"diagnosis": "Unknown"}` when a case could not be resolved, producing a confident score
+  for a submission that was never evaluated. Both now return 409. Random cases are also
+  persisted in Postgres (`generated_cases`, migration `0003`) so a restart cannot lose them.
+
+### Bug-class sweep — the same failure mode elsewhere
+The pattern is "a failure silently yields plausible-looking default data". Found and fixed:
+- **Downstream consumers trusted fabricated scores.** Leaderboard, dashboard, `analytics`
+  (`total_attempts`, `score_trend`) and the learner profile all read the heuristic rows as
+  real results. Added `ScoringService.attempt_is_model_scored` as the single source of truth
+  and used it in all four places. Verified: a user with only heuristic attempts now shows
+  `total_attempts: 0`, `previous_score: None`, progress trend empty, absent from the
+  leaderboard — while a model-scored attempt still appears in all of them (no over-filtering).
+- **Privilege escalation on /auth/register.** `UserCreate.role` allowed `"admin"`, so any
+  anonymous caller could create an admin account. Verified live: registered `role: "admin"`
+  and `/auth/me` returned `admin`. Now the schema accepts only `student` (422 otherwise) and
+  `AuthService.create_user` hard-codes `role="student"` as defence in depth.
+- **Malformed JWT subject returned 500.** `int(payload["sub"])` raised on non-numeric
+  subjects, and an out-of-range value passed `int()` but was rejected by Postgres. Both now
+  return 401; ids are bounded to the Postgres integer range.
+- **Undefined name in an error path (self-inflicted).** The new chat guard called `logger`
+  in `chat_service`, which never imported logging, so the intended 409 became a 500. Fixed and
+  guarded by `test_no_undefined_names`, which AST-scans `app/` for modules that use a name
+  without defining or importing it. The guard is proven to fail when the import is removed.
+
+### Validation
+- pytest: **82 passed** (14 new this entry: evaluator substance, truncation, case persistence,
+  attempt trust rule, profile exclusion, role guard, token subject). Run with the suite green
+  both before and after.
+- Live API: diagnosis scored with `score_source: model`, 6/6 rubric dimensions, no backfill,
+  in ~30s. Generated case row present in `generated_cases`. Ghost-case chat and diagnosis both
+  409. Role escalation 422. Malformed subjects 401.
+- 53/53 API feature checks pass. Frontend build clean.
+- Alembic `0003_generated_cases` applied to the live database.
+
+### Known remaining (documented, not fixed)
+- `JWT_SECRET_KEY` still defaults to the placeholder in **development**; production refuses to
+  start with it, which is the intended guard.
+- Truncation retry can raise evaluator latency to ~60s in the worst case (three attempts).
+- A handful of pre-existing fabricated attempts remain in the database; they are now invisible
+  to every consumer rather than being deleted.

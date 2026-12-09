@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -10,6 +12,8 @@ from app.schemas.chat import ChatSessionCreate
 from app.services.case_service import CaseService
 from app.services.llm_service import llm_service, take_fallback_reason
 from app.services.memory_service import MemoryService
+
+logger = logging.getLogger(__name__)
 
 
 class ChatService:
@@ -60,7 +64,14 @@ class ChatService:
         user: User,
         content: str,
     ) -> tuple[Message, Message, list[dict], dict, str | None]:
-        case = CaseService.get_case(session.case_id) or {"case_id": session.case_id}
+        # A missing case would leave the simulated patient with no persona or facts at all,
+        # producing a fluent but meaningless conversation. Fail loudly instead.
+        case = CaseService.get_case(session.case_id, db=db)
+        if not case:
+            logger.error(
+                "Chat turn aborted: case %s for session %s could not be resolved.", session.case_id, session.id
+            )
+            raise ValueError(f"Case '{session.case_id}' is unavailable for this session.")
         case_context = CaseService.get_case_context_for_prompt(case)
 
         # 1) Retrieve student memory from Qdrant (before LLM call)

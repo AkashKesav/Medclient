@@ -61,18 +61,32 @@ class MemoryService:
         if not attempts:
             return empty
 
-        totals = [float(p.get("score")) for p in attempts if isinstance(p.get("score"), (int, float))]
+        # Only trust attempts a model actually evaluated. A heuristic-fallback score is
+        # synthesized locally, so including it would classify a student as "struggling"
+        # from a number no evaluator produced.
+        from app.services.scoring_service import ScoringService
+
+        model_attempts = [
+            p for p in attempts
+            if ScoringService.attempt_is_model_scored(p.get("rubric"))
+        ]
+        if not model_attempts:
+            return {**empty, "attempts": len(attempts)}
+
+        totals = [float(p.get("score")) for p in model_attempts if isinstance(p.get("score"), (int, float))]
         avg_total = round(sum(totals) / len(totals), 1) if totals else None
 
         area_scores: dict[str, list[float]] = {}
         improvement_counts: dict[str, int] = {}
         strength_counts: dict[str, int] = {}
-        for p in attempts:
+        for p in model_attempts:
             rubric = p.get("rubric") or {}
             rubric_map = rubric.get("rubric") if isinstance(rubric.get("rubric"), dict) else rubric
             if isinstance(rubric_map, dict):
                 for name, crit in rubric_map.items():
                     if isinstance(crit, dict) and isinstance(crit.get("score"), (int, float)):
+                        if "backfilled" in str(crit.get("comment") or "").lower():
+                            continue
                         area_scores.setdefault(name, []).append(float(crit["score"]))
             for item in (rubric.get("areas_for_improvement") or []):
                 if isinstance(item, str) and item.strip():

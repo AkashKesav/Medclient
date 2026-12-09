@@ -11,6 +11,7 @@ from app.models.chat import ChatSession
 from app.models.user import User
 from app.schemas.dashboard import DashboardStats, DashboardSummary, PreviousScore
 from app.services.case_service import CaseService
+from app.services.scoring_service import ScoringService
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -25,6 +26,10 @@ def get_summary(db: Session = Depends(get_db), current_user: User = Depends(get_
         ).all()
     )
 
+    # Show only attempts a model actually evaluated. A heuristic-fallback score is synthesized
+    # locally and would otherwise be presented as the student's "previous score".
+    attempts = [a for a in attempts if ScoringService.attempt_is_model_scored(a.rubric_json)]
+
     stats = DashboardStats(
         attempts_count=len(attempts),
         average_score=round(sum(a.total_score for a in attempts) / len(attempts), 2) if attempts else 0.0,
@@ -33,7 +38,7 @@ def get_summary(db: Session = Depends(get_db), current_user: User = Depends(get_
 
     # Resolve all referenced cases in one Dgraph round-trip instead of one per attempt.
     selected = attempts[:6]
-    cases_by_id = CaseService.get_cases([a.case_id for a in selected])
+    cases_by_id = CaseService.get_cases([a.case_id for a in selected], db=db)
 
     def to_prev(a: DiagnosisAttempt) -> PreviousScore:
         case = cases_by_id.get(a.case_id) or {}
