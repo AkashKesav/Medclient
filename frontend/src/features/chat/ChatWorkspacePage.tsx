@@ -138,7 +138,12 @@ export default function ChatWorkspacePage() {
       setResult(res);
       setSession((s: any) => ({ ...s, status: "submitted" }));
       if (res?.rubric_json?.degraded) {
-        push("Scored with the local evaluator because the model was unavailable. " + (res.feedback || ""), "error");
+        push(
+          "This attempt was scored with the built-in heuristic evaluator, not the AI evaluator, " +
+            "so treat the breakdown as approximate. Retry for a full evaluation. " +
+            (res.feedback || ""),
+          "warning"
+        );
       } else {
         push("Diagnosis submitted and scored.", "success");
       }
@@ -304,7 +309,8 @@ export default function ChatWorkspacePage() {
               {result.feedback && <p className="mt-3 text-sm text-slate-700 leading-relaxed">{result.feedback}</p>}
               {result.rubric_json?.degraded && (
                 <p className="mt-2 text-xs text-amber-700">
-                  Scored with the local evaluator because the model was unavailable.
+                  Scored with the built-in heuristic evaluator, not the AI evaluator — treat the
+                  breakdown as approximate and retry for a full evaluation.
                 </p>
               )}
               {renderRubric(result.rubric_json)}

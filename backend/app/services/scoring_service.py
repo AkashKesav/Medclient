@@ -90,11 +90,64 @@ class ScoringService:
             return False
         return True
 
-    @staticmethod
-    def attempt_failed_to_parse(feedback: str | None) -> bool:
-        """Legacy marker for attempts whose evaluator never produced a usable result."""
-        text = str(feedback or "").strip().lower()
-        return text in {"automatic evaluation failed to parse. please review manually.", ""}
+    # The evaluator is asked for a fixed schema but frequently answers with equivalent keys
+    # ("score" instead of "diagnosis_score", "breakdown" instead of "rubric", ...). Every
+    # missing field then defaulted to 0 and the attempt was reported as "evaluator
+    # unavailable", which was misleading: the model worked, the field names did not match.
+    _TOP_LEVEL_ALIASES = {
+        "is_correct": ("is_correct", "correct", "diagnosis_correct", "diagnosiscorrect", "correct_diagnosis"),
+        "diagnosis_score": ("diagnosis_score", "diagnosisscore", "diagnosis"),
+        "process_score": ("process_score", "processscore", "process", "history_score"),
+        "total_score": ("total_score", "totalscore", "score", "max_score", "overall_score", "final_score"),
+        "feedback": ("feedback", "comment", "comments", "summary", "assessment", "explanation",
+                     "evaluator_comment", "evaluatorcomment", "remarks", "rationale"),
+        "rubric": ("rubric", "breakdown", "components", "criteria", "scores", "details"),
+        "strengths": ("strengths", "strength", "positives", "what_went_well"),
+        "areas_for_improvement": (
+            "areas_for_improvement", "improvements", "weaknesses", "weakness",
+            "recommendations", "suggestions", "areas_for_improvements", "suggested_improvements",
+            "key_omissions",
+        ),
+    }
+
+    @classmethod
+    def _normalize_evaluator_keys(cls, parsed: dict[str, Any]) -> dict[str, Any]:
+        """Map alternative key names onto the canonical evaluator schema."""
+        if not isinstance(parsed, dict):
+            return parsed
+        # Already canonical? Leave untouched so a correct response is never reinterpreted.
+        if "diagnosis_score" in parsed and "process_score" in parsed:
+            return parsed
+
+        normalized: dict[str, Any] = dict(parsed)
+        for canonical, aliases in cls._TOP_LEVEL_ALIASES.items():
+            if canonical in normalized:
+                continue
+            for alias in aliases:
+                if alias in parsed and parsed[alias] not in (None, ""):
+                    normalized[canonical] = parsed[alias]
+                    break
+
+        # A nested "score" without a rubric is still a usable diagnosis score.
+        rubric = normalized.get("rubric")
+        if isinstance(rubric, list):
+            # [{criterion: ..., score: ...}] style
+            mapped = {}
+            for item in rubric:
+                if isinstance(item, dict):
+                    name = item.get("criterion") or item.get("name") or item.get("area")
+                    if name and isinstance(item.get("score"), (int, float)):
+                        mapped[str(name)] = {"score": item["score"], "max": item.get("max", 100), "comment": item.get("comment", "")}
+            if mapped:
+                normalized["rubric"] = mapped
+
+        # Derive the two weighted inputs if only a total was supplied.
+        total = normalized.get("total_score")
+        if isinstance(total, (int, float)) and "diagnosis_score" not in normalized:
+            normalized["diagnosis_score"] = total
+        if isinstance(total, (int, float)) and "process_score" not in normalized:
+            normalized["process_score"] = total
+        return normalized
 
     @staticmethod
     def _ensure_rubric_dimensions(parsed: dict[str, Any], *, process_score: float) -> dict[str, Any]:
@@ -435,6 +488,7 @@ STUDENT SUBMITTED DIAGNOSIS:
             )
 
         try:
+            parsed = ScoringService._normalize_evaluator_keys(parsed)
             parsed = ScoringService._normalize_scores(parsed)
             result_model = EvaluatorResult.model_validate(parsed)
         except ValidationError:

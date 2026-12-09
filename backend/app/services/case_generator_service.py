@@ -41,21 +41,32 @@ class CaseGeneratorService:
         exclude_titles = {t.lower().strip() for t in (exclude_titles or set())}
         prompt = f"""
 Generate ONE realistic medical training case as strict JSON only.
-No markdown. No diagnosis leakage in description. Keep it safe and educational.
+No markdown. Keep it safe and educational.
 Use realistic, specific values. Do NOT use placeholder text like "short case title" or "...".
 
-Return JSON with this structure (example field names only):
+CRITICAL - the TITLE must NOT reveal the diagnosis:
+- Describe only the presenting complaint, age and setting.
+- NEVER name the condition, syndrome or final diagnosis in the title.
+- Bad:  "Community-acquired pneumonia in an older adult"   (states the answer)
+- Bad:  "New-onset atrial fibrillation with rapid ventricular response"
+- Bad:  "Acute asthma flare in a young adult"
+- Good: "Fever and productive cough in an older adult"
+- Good: "Fever, cough and pleuritic chest pain"
+- Good: "Sudden palpitations in a middle-aged woman"
+The `description` and `patient_persona` must not leak the diagnosis either.
+
+Return JSON with this structure (example field names only, diagnosis sits ONLY in "diagnosis"):
 {{
-  "title": "Acute asthma flare in a young adult",
-  "description": "A 22-year-old presents with sudden wheeze and breathlessness after a recent cold.",
-  "diagnosis": "Acute asthma exacerbation",
+  "title": "Fever, cough and pleuritic chest pain",
+  "description": "A 45-year-old presents with fever and productive cough for four days, now with sharp pain on inspiration.",
+  "diagnosis": "Community-acquired pneumonia",
   "difficulty": "{difficulty}",
   "specialty": "{specialty}",
-  "patient_persona": "Anxious, speaks in short sentences, cooperative.",
-  "symptoms": ["wheeze", "shortness of breath"],
-  "key_findings": ["uses accessory muscles", "history of asthma"],
-  "red_flags": ["cannot complete full sentences"],
-  "ideal_questions": ["When did symptoms start?", "Have you had asthma before?"]
+  "patient_persona": "Fatigued and coughing, but able to answer clearly.",
+  "symptoms": ["fever", "productive cough", "pleuritic chest pain"],
+  "key_findings": ["symptoms worsening over 3 days", "green sputum"],
+  "red_flags": ["confusion", "hypotension", "rapid breathing"],
+  "ideal_questions": ["fever and cough timeline", "sputum colour", "breathlessness severity"]
 }}
 """.strip()
         try:
@@ -83,9 +94,65 @@ Return JSON with this structure (example field names only):
             bad_placeholders = {"short case title", "ground truth diagnosis", "brief persona", "..."}
             if data["title"].strip().lower() in bad_placeholders or len(data["title"]) < 8:
                 return None
+            # A title that names the diagnosis hands the student the answer, so reject it
+            # rather than shipping it (the failure mode that produced
+            # "Community-acquired pneumonia in an older adult").
+            if CaseGeneratorService.title_leaks_diagnosis(data["title"], data["diagnosis"]):
+                return None
             return data
         except Exception:
             return None
+
+    # Words too generic to count as a diagnosis leak. Note this includes body systems and
+    # patient characteristics: "a known diabetic" or "burning urination" describes the
+    # presenting context, exactly like "older adult", and does not name the answer.
+    _GENERIC = {
+        "acute", "chronic", "adult", "adults", "young", "middle-aged", "older", "elderly",
+        "child", "teenager", "male", "female", "woman", "man", "patient", "presents",
+        "syndrome", "disease", "disorder", "infection", "injury", "exacerbation", "attack",
+        "the", "with", "and", "after", "new", "onset", "sudden", "severe", "mild",
+        "diabetic", "diabetes", "urinary", "urination", "breath", "breathing", "chest",
+        "pain", "fever", "cough", "nausea", "vomiting", "headache", "swelling", "weakness",
+        "known", "history", "recurrent", "worsening", "burning", "frequency", "abdominal",
+        "pleuritic", "productive", "shortness", "breathlessness", "wheeze",
+    }
+
+    @classmethod
+    def title_leaks_diagnosis(cls, title: str, diagnosis: str) -> bool:
+        """True when the title names the condition, which would reveal the answer."""
+        import re
+
+        # Expand common clinical acronyms so "COPD" in one field matches the long form in the
+        # other. Without this a title saying "COPD exacerbation" slips past a diagnosis written
+        # as "chronic obstructive pulmonary disease".
+        acronyms = {
+            "copd": "chronic obstructive pulmonary disease",
+            "acs": "acute coronary syndrome",
+            "uti": "urinary tract infection",
+            "dka": "diabetic ketoacidosis",
+            "pe": "pulmonary embolism",
+            "dvt": "deep vein thrombosis",
+            "cva": "cerebrovascular accident stroke",
+            "af": "atrial fibrillation",
+        }
+
+        def words(text: str) -> set[str]:
+            lowered = (text or "").lower()
+            for short, long in acronyms.items():
+                lowered = re.sub(rf"\b{short}\b", long, lowered)
+            return {
+                w for w in re.findall(r"[a-z0-9]+", lowered)
+                if len(w) > 3 and w not in cls._GENERIC
+            }
+
+        t = words(title)
+        d = words(diagnosis)
+        if not t or not d:
+            return False
+        # A distinctive diagnosis word appearing in the title is a leak. The threshold of
+        # one is deliberate: "pneumonia", "migraine", "appendicitis" are each sufficient.
+        leaked = t & d
+        return bool(leaked)
 
     @staticmethod
     def _generate_fallback(exclude_titles: set[str] | None = None) -> dict[str, Any]:

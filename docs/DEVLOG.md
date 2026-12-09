@@ -859,3 +859,51 @@ composer and diagnosis form enabled — every request would 409. Two causes: the
 - Client-side register validation confirmed working: mismatched passwords ("Passwords do not
   match."), short password ("Password must be at least 6 characters."), empty name (native
   "Please fill out this field."), invalid email (native message) — none of them hit the API.
+
+---
+
+## Entry 021 - 2026-12-09 (case titles leaked the diagnosis; "evaluator unavailable" was misdiagnosed)
+
+### Bug 1: the case title gave away the answer
+Reported from a screenshot of the live UI: the case brief for a pneumonia case was titled
+**"Community-acquired pneumonia in an older adult"** — the diagnosis, printed above the chat.
+Confirmed from the database; many stored titles did the same ("New-onset atrial fibrillation
+with rapid ventricular response", "Acute exacerbation of COPD in an older adult").
+
+Root cause: the generator prompt only forbade leakage in the *description* ("No diagnosis
+leakage in description") and its own JSON example modelled the bad pattern
+(`"title": "Acute asthma flare in a young adult"`). Nothing validated the title.
+
+Fixes:
+- Prompt rewritten with explicit good/bad title examples and a "title must NOT name the
+  condition" rule; the example title is now "Fever, cough and pleuritic chest pain".
+- `CaseGeneratorService.title_leaks_diagnosis` rejects any generated case whose title shares a
+  distinctive (non-generic) word with its diagnosis. Common clinical acronyms are expanded
+  first so "COPD exacerbation" is caught against "chronic obstructive pulmonary disease".
+- Verified: **0/8** freshly generated cases leak, versus many before. Guard tested against 7
+  known-bad titles (caught) and 8 legitimate presentation-style titles (not flagged), plus all
+  6 seed cases. "Vomiting and abdominal pain in a known diabetic" is correctly *not* flagged —
+  "known diabetic" is patient context, not the diagnosis.
+
+### Bug 2: "evaluator model is unavailable" was the wrong diagnosis
+The UI showed "Scored with the local evaluator because the model was unavailable." Reproduced:
+the evaluator was returning **valid JSON with entirely different key names** —
+`score`, `breakdown`, `weaknesses`, `diagnosis_correct`, `max_score`, `evaluator_comment`,
+`history_taking_adequacy` — none of which match the requested schema. `EvaluatorResult` then
+defaulted every field to 0, failed the substance check, and the attempt was labelled a provider
+failure. The model was working the whole time; the field names were not.
+
+Fixes:
+- `_normalize_evaluator_keys` maps ~30 observed alternative key names onto the canonical schema,
+  handles list-style rubrics, and derives the weighted inputs from a bare total. A canonical
+  payload is passed through untouched, so a correct response is never reinterpreted.
+- Log line no longer claims a provider failure for a schema mismatch.
+- UI copy corrected: "Scored with the built-in heuristic evaluator, not the AI evaluator —
+  treat the breakdown as approximate and retry for a full evaluation."
+- Verified on 5 live evaluator calls: **4/5** previously-failing responses now score normally.
+
+### Validation
+- pytest: **92 passed** (10 new: title-leak guard and evaluator key aliasing).
+- Live API: 3 fresh sessions, all titled by presentation, all scored `source=model`,
+  `degraded=False`.
+- Frontend build clean. 53/53 API checks pass.
