@@ -70,7 +70,10 @@ class ChatService:
             query=f"{content}\nCase: {case.get('title', '')}\nDiagnosis context: {case.get('diagnosis', '')}",
             limit=settings.memory_top_k,
         )
-        memory_summary = MemoryService.build_memory_context_summary(memory_items)
+        # The retrieved points are transcript excerpts; the profile is what lets the patient
+        # actually adapt its difficulty, so build and prefer it.
+        learner_profile = await MemoryService.build_learner_profile(user.id)
+        memory_summary = MemoryService.build_learner_profile_text(learner_profile)
 
         # 2) Persist student message
         next_turn = (db.scalar(select(func.max(Message.turn_index)).where(Message.session_id == session.id)) or 0) + 1
@@ -107,7 +110,7 @@ class ChatService:
             f"- Key findings: {case_context.get('key_findings')}\n"
             f"- Red flags: {case_context.get('red_flags')}\n"
             f"- Ground truth diagnosis (DO NOT DISCLOSE): {case_context.get('ground_truth_diagnosis')}\n\n"
-            f"LEARNER MEMORY INSIGHTS (from Qdrant):\n{memory_summary}\n\n"
+            f"LEARNER PROFILE (from this student's scored history; use it to set difficulty):\n{memory_summary}\n\n"
             f"CONVERSATION SO FAR:\n" + "\n".join(transcript_lines)
         )
 

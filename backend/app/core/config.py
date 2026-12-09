@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
 
+    # Brute-force brake on login. Without this, bcrypt's ~4.6 attempts/sec is the only
+    # limit, which allows sustained online password guessing.
+    login_max_failures: int = 5
+    login_lockout_seconds: int = 300
+
     # LLM provider: "openrouter" or "nim" (NVIDIA NIM, OpenAI-compatible).
     llm_provider: str = "openrouter"
 

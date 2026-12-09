@@ -428,6 +428,13 @@ STUDENT SUBMITTED DIAGNOSIS:
                 "is_correct": is_correct,
                 "diagnosis_score": diagnosis_score,
                 "process_score": process_score,
+                # Stored so the patient simulation can build an actionable learner profile
+                # (level + weak areas + recurring feedback) instead of replaying transcripts.
+                "rubric": {
+                    "rubric": rubric,
+                    "strengths": rubric_payload.get("strengths") or [],
+                    "areas_for_improvement": rubric_payload.get("areas_for_improvement") or [],
+                },
             },
         )
 

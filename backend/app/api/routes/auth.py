@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_user
 from app.core.security import create_access_token
+from app.core.throttle import login_throttle
 from app.db.postgres import get_db
 from app.models.user import User
 from app.schemas.auth import RegisterResponse, Token, UserCreate, UserOut
@@ -29,15 +30,29 @@ def register(payload: UserCreate, db: Session = Depends(get_db)) -> RegisterResp
 
 
 @router.post("/login", response_model=Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)) -> Token:
+def login(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+) -> Token:
     # OAuth2PasswordRequestForm uses `username`; we treat it as email.
+    key = form_data.username
+    retry_after = login_throttle.retry_after(key)
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed sign-in attempts. Try again in {retry_after} seconds.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     user = AuthService.authenticate(db, email=form_data.username, password=form_data.password)
     if not user:
+        login_throttle.record_failure(key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    login_throttle.reset(key)
     sync = AuthService.sync_identity(user)
     token = create_access_token(subject=user.id)
     return Token(

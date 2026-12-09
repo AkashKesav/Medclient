@@ -593,3 +593,72 @@ timer, which is the intended non-animated behaviour.
 
 ### Final counts
 - pytest: **30 passed**. Frontend build: success. 53/53 API checks pass.
+
+---
+
+## Entry 017 - 2026-12-09 (memory influence was fake, login brute force, bug audit)
+
+### 1. Memory influence: my Entry 016 result was an artefact (fixed)
+Entry 016 measured a large effect (20.7 / 50.3 / 81.7 words) using **hand-written
+directive strings**. Those strings do not exist in the pipeline. Re-running the same A/B
+against the memory text the system actually produces:
+
+```
+real memory summary (student 13):
+- [turn_summary] Case: Chest pain in a middle-aged adult. Student asked: When did it start? ...
+  Patient replied: I'm sorry, I'm a bit overwhelmed right now...
+- [attempt_outcome score=64.752] Case: ... Correct=True. Total=64.752. Diagnosis=90.0. Process=26.88 ...
+```
+
+The summary is **raw transcript excerpts plus a score line**. It contains no assessment of
+the learner at all (`directive keywords found: NONE` across 1,488 chars), while the system
+prompt says *"Use the learner memory to adapt difficulty ... be less forthcoming if student
+needs to practice history taking"*. Nothing in the memory says whether they do.
+
+Measured with real stored memory vs no memory: **25.0 words / 2.00 symptoms vs
+25.3 words / 2.00 symptoms** — no effect. The Entry 016 claim was invalid.
+
+**Fix:** `MemoryService.build_learner_profile` aggregates the student's scored attempts
+(level from average total, weakest/strongest rubric areas, recurring feedback) and
+`build_learner_profile_text` renders prompt-ready guidance. The attempt writer now stores
+the rubric so the profile has data to aggregate. Verified on real stored scores:
+
+| student | level | prompt guidance |
+|---|---|---|
+| 19 (avg 27.0) | struggling | "Answer briefly and do NOT volunteer associated symptoms" |
+| 13 (avg 50.4) | developing | "answer the question asked, disclose one or two details" |
+
+A/B with the real profile: **struggling 11.7 words, control 20.3, developing 23.0** — an
+11.3-word monotonic spread driven by genuine stored scores. (Symptoms-disclosed stayed 2.00
+across conditions; the effect is on answer concision, not disclosure.) Verified end-to-end
+through the API as well.
+
+### 2. Login had no brute-force protection (fixed)
+Measured: 20 consecutive wrong passwords, **20x 401, zero 429**, ~218 ms/attempt. bcrypt cost
+was the only brake, allowing sustained online password guessing.
+
+Added an in-process per-account throttle (`app/core/throttle.py`, `LoginThrottle`):
+`LOGIN_MAX_FAILURES=5`, `LOGIN_LOCKOUT_SECONDS=300`, returns 429 + `Retry-After`.
+Verified: attempts 1-5 -> 401, attempts 6-10 -> 429; a valid password is also refused while
+locked; other accounts unaffected. Scope is deliberate (single uvicorn worker); a shared
+store is needed if the app is ever scaled horizontally.
+
+### 3. Audit results — what is actually fine
+- **Cross-user isolation:** user B reading/messaging/scoring user A's session -> 404 on all three.
+- **JWT:** expired token -> 401, garbage token -> 401, tampered signature -> 401.
+- **N+1 case lookups:** `list_sessions` and `dashboard/summary` call `CaseService.get_case`
+  per row (each a Dgraph round-trip). Measured 6 rows -> 51 ms; it scales linearly but is
+  ~10 ms/hop locally, so it is a scaling concern rather than a current defect. Left unfixed.
+
+### Known remaining issues (not fixed, ranked)
+1. `JWT_SECRET_KEY` defaults to `change-me-in-production`; deploying without overriding it
+   makes every token forgeable.
+2. Login throttle is per-process; multiple workers each get their own counter.
+3. Leaderboard has no pagination/limit.
+4. N+1 `get_case` per row in history/dashboard (above).
+5. Global `X-Request-ID` middleware does not log user id, so failed logins are hard to trace.
+6. Predictable identifiers in errors confirm account existence (register returns 409).
+
+### Validation
+- pytest: **42 passed** (7 new for the throttle, 5 for the learner profile).
+- Frontend build: success. 53/53 API checks pass with the throttle enabled.
