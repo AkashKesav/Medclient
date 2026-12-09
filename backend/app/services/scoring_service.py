@@ -38,6 +38,57 @@ class EvaluatorResult(BaseModel):
 
 class ScoringService:
     @staticmethod
+    def _normalize_scores(parsed: dict[str, Any]) -> dict[str, Any]:
+        """Rescale scores a model reported on a 0-10 scale instead of 0-100.
+
+        Some models answer `diagnosis_score: 10` meaning "10 out of 10". Clamping alone
+        would turn a correct answer into a near-zero score, so rescale -- but only when
+        that reading is corroborated, otherwise a genuinely poor attempt (9/100) would be
+        inflated to 90. We require either an explicitly 0-10 rubric `max`, or a correct
+        diagnosis sitting at/below 10 (which contradicts a 0-100 reading).
+        """
+        if not isinstance(parsed, dict):
+            return parsed
+        keys = ("diagnosis_score", "process_score", "total_score")
+        values = [parsed[k] for k in keys if isinstance(parsed.get(k), (int, float))]
+        if not values:
+            return parsed
+        peak = max(values)
+        if peak <= 1.0:
+            factor = 100.0
+        elif peak <= 10.0:
+            rubric = parsed.get("rubric")
+            rubric_max = None
+            if isinstance(rubric, dict):
+                for criterion in rubric.values():
+                    if isinstance(criterion, dict):
+                        try:
+                            rubric_max = max(rubric_max or 0, float(criterion.get("max") or 0))
+                        except (TypeError, ValueError):
+                            pass
+            corroborated = bool(parsed.get("is_correct")) or (rubric_max is not None and 0 < rubric_max <= 10)
+            if not corroborated:
+                return parsed
+            factor = 10.0
+        else:
+            return parsed
+
+        for k in keys:
+            if isinstance(parsed.get(k), (int, float)):
+                parsed[k] = round(min(100.0, float(parsed[k]) * factor), 2)
+
+        rubric = parsed.get("rubric")
+        if isinstance(rubric, dict):
+            for criterion in rubric.values():
+                if not isinstance(criterion, dict):
+                    continue
+                score = criterion.get("score")
+                if isinstance(score, (int, float)):
+                    criterion["score"] = round(min(100.0, float(score) * factor), 2)
+                criterion["max"] = 100
+        return parsed
+
+    @staticmethod
     def _deterministic_fallback_result(*, case: dict[str, Any], submitted_diagnosis: str, transcript: list[Any], question_count: int) -> dict[str, Any]:
         """Fallback when LLM evaluation fails: score deterministically so UX still works."""
         gt = str(case.get("diagnosis") or "").strip().lower()
@@ -165,6 +216,9 @@ class ScoringService:
 You are an objective medical education evaluator. Score a student's diagnostic interview and final diagnosis.
 Return JSON only (no markdown, no schema placeholders). Fill every field with actual values.
 
+SCORING SCALE (strict): diagnosis_score, process_score and total_score are integers from 0 to 100
+(100 = perfect). Every rubric criterion is also scored out of 100. Never use a 0-10 or 0-1 scale.
+
 Required JSON shape (example values only):
 {{
   "is_correct": true,
@@ -268,6 +322,7 @@ STUDENT SUBMITTED DIAGNOSIS:
             )
 
         try:
+            parsed = ScoringService._normalize_scores(parsed)
             result_model = EvaluatorResult.model_validate(parsed)
         except ValidationError:
             logger.warning("Evaluator JSON failed schema validation; using deterministic fallback.")

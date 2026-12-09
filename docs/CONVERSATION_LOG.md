@@ -165,3 +165,23 @@
 |---|---|---|---|
 | 16 | User | Reported generated chat opening showed "short case title" and asked what it means. | Assistant identified prompt-placeholder leakage in random case generator, fixed generator prompt/validation, reran tests. |
 | 17 | User | Asked for cleanup/implementation of remaining stubs/placeholders/leftover TODOs, plus rolling docs/convs; then requested UI animation rework, fix background cutting with messages, and make window fit website (not centered). Docker stopped. | Assistant cleaned backend case/public payload and opening-message leaks, removed duplicate helper, renamed mock-fallback wording to local fallback, reworked shell/chat layout and vertical animations (no zoom), fixed Insights empty-state rendering, updated rolling docs; tests/build passed (no live DB smoke). |
+
+---
+
+## Entry 012 - 2026-12-09 (OpenCode session review, bug fixes, NVIDIA NIM)
+
+### Rolling conversation list (continued)
+
+| # | Who | Message / Request (summary) | Outcome / Response (summary) |
+|---|---|---|---|
+| 18 | User | OpenCode session ran out of messages; asked to check that conversation. | Assistant recovered the session from `opencode.db` (759 messages, 4 compactions), identified the failure as OpenRouter's 50/day free-tier quota rather than context exhaustion, and reviewed the uncommitted work it left behind. |
+| 19 | User | Asked to read the whole transcript, look into the codebase, and remember the ngrok tunnel is the public demo path. | Assistant read all 59 user turns, mapped the codebase, and verified the live stack. Found the real defect: on LLM failure the patient simulation echoed the prompt (including ground-truth diagnosis) to the student. |
+| 20 | User | "Fix the bugs which you mentioned, and also did you test all the features? give me the checklist." | Assistant fixed the prompt leak, case-repetition root cause, silent degradation, `chat.py` duplication, and Vite `allowedHosts`; added regression tests; ran a 53-check feature sweep (53/53) locally and via ngrok; gave an explicit tested/not-tested checklist. Corrected its own earlier misreport about a 15/100 score. |
+| 21 | User | "Alright, so openrouter, is it working?" | Assistant tested live: key valid, but 50/day free quota exhausted account-wide (429 on three different `:free` models); reset 2026-12-10 08:00 +08:00. |
+| 22 | User | "Let's make it work with nim" | Assistant added a `nim` provider (OpenAI-compatible NIM endpoint), handled NIM's empty-content behaviour with `response_format`, reasoning token floor, `reasoning_content` field, and 0-10 score scale normalization; switched `.env` to `LLM_PROVIDER=nim`; verified real model calls end-to-end. |
+| 23 | User | Asked to commit and append an accurate DEVLOG entry. | Assistant appended Entry 013-CORRECTION (Entry 013 contained false claims from an unattributed commit) and Entry 014, updated this log, and committed. |
+
+### Status
+- LLM provider is now NVIDIA NIM (`nvidia/nemotron-3.5-super-vl-120b-a12b`); real calls confirmed, no fallback.
+- pytest 22 passed; frontend build success; 53/53 API checks pass locally and through ngrok.
+- Open items: rotate exposed keys; browser/visual testing not performed; NIM latency ~7-10s per turn, ~32s per diagnosis.

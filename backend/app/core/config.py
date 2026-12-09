@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import List
 
 from dotenv import load_dotenv
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load environment variables from .env files without exposing values.
@@ -44,15 +44,28 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
 
+    # LLM provider: "openrouter" or "nim" (NVIDIA NIM, OpenAI-compatible).
+    llm_provider: str = "openrouter"
+
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_api_key: str = ""
     # Default to a currently available free OpenRouter model; override in .env as needed.
     openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free"
     openrouter_timeout_seconds: int = 90
 
+    # NVIDIA NIM (build.nvidia.com). OpenAI-compatible; needs an nvapi-... key.
+    # The key may be provided as NIM_API_KEY or NVIDIA_NIM_API.
+    nim_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nim_api_key: str = Field(default="", validation_alias=AliasChoices("NIM_API_KEY", "NVIDIA_NIM_API", "nim_api_key"))
+    nim_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    nim_timeout_seconds: int = 120
+    # Reasoning models spend much of the budget on hidden reasoning before emitting content.
+    nim_max_tokens: int = 3000
+
     # Embeddings (used for Qdrant memory). Default uses OpenRouter-compatible embeddings endpoint.
-    embedding_provider: str = "openrouter"  # openrouter|mock|disabled
+    embedding_provider: str = "openrouter"  # openrouter|nim|mock|disabled
     openrouter_embedding_model: str = "openai/text-embedding-3-small"
+    nim_embedding_model: str = "nvidia/nemotron-3.5-embed-8b"
     embedding_dimensions: int = 1536
     embedding_timeout_seconds: int = 30
 

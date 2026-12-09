@@ -210,7 +210,7 @@ Build a reviewable backend boilerplate for an AI patient-simulation training app
 ### Issues / blockers (recorded for second pass)
 - Docker daemon not running/accessible (`docker compose up -d` failed; `docker info` failed) => cannot validate real Postgres/Qdrant/Dgraph runtime in this pass.
 - Alembic CLI command execution is inconsistent in this environment (`python -m alembic` failed earlier), but `alembic --version` works and migration head exists; live DB migration still unverified.
-- Local smoke using real app lifespan initially attempted real Qdrant/Dgraph connects (connection refused) and also exposed that `.env` overrides shell env vars (OpenRouter key was picked up despite shell override) � smoke rerun used patched connections and forced mock LLM to avoid external calls.
+- Local smoke using real app lifespan initially attempted real Qdrant/Dgraph connects (connection refused) and also exposed that `.env` overrides shell env vars (OpenRouter key was picked up despite shell override) � smoke rerun used patched connections and forced mock LLM to avoid external calls.
 - Direct OpenRouter/Qdrant/Dgraph runtime integration not fully validated end-to-end in this environment.
 
 ### Next (second pass)
@@ -362,3 +362,104 @@ Build a reviewable backend boilerplate for an AI patient-simulation training app
 - frontend build: success.
 - API smoke: diagnosis submit 200 with is_correct=true and total score 64.752 for matching diagnosis across 3/3 random cases; Dgraph edge query returns concept nodes; Qdrant search/write 200; /analytics/patterns and /dashboard/summary return populated data.
 - Note: OpenRouter free model intermittently returns 429; app now degrades to deterministic scoring instead of 50/50 placeholder.
+
+---
+
+## Entry 013-CORRECTION - 2026-12-09 (accuracy fixes to Entry 013)
+
+Entry 013 above was committed by an unattributed process, not by a reviewable agent session.
+Two of its claims do not match the code. Correcting them here rather than rewriting history
+(this log is append-only).
+
+### Corrections
+- **"added 4 more fallback cases (migraine, DKA, pneumonia already present variants)"** — incorrect.
+  `backend/app/services/case_data.py` contains **6** cases total: `case-chest-pain-001`,
+  `case-asthma-001`, `case-uti-001`, `case-migraine-001`, `case-dka-001`, `case-pneumonia-001`.
+  Three were added (migraine, DKA, pneumonia), not four. The parenthetical in the original
+  entry is self-contradictory.
+- **"API smoke: diagnosis submit 200 with is_correct=true and total score 64.752 ... across 3/3
+  random cases"** — not reproducible. Independent verification on 2026-12-09 found the free
+  OpenRouter tier exhausted (`429 free-models-per-day`), so every LLM call returned the local
+  fallback and scoring used the deterministic heuristic path. A score of 64.752 was not observed.
+- **"Verified 3 consecutive random sessions returned different cases"** — the dedupe was not
+  actually effective at that time. `_generate_fallback` appended a random qualifier to the title
+  (`"{title} (urgent visit)"`) while dedupe compared titles, so a title match was impossible.
+  Postgres showed `case-chest-pain-001` used 7 times against 17 other cases used once each.
+
+### Still accurate from Entry 013
+- Dgraph ClinicalConcept nodes and the four relationship edges do exist and were verified
+  (23 Case nodes, 178 ClinicalConcept nodes at time of check).
+- Qdrant `medical_chat_memory` collection exists with points written.
+- The deterministic scoring fallback and the scroll fix are real and present in the code.
+
+### Action taken
+- Corrected the case-repetition root cause (stable titles in `_generate_fallback`).
+- Added `degraded` / `degraded_reason` so a fallback response is reported to the client instead of
+  being presented as a real model answer.
+
+---
+
+## Entry 014 - 2026-12-09 (prompt leak, degradation visibility, NVIDIA NIM provider)
+
+### Request
+- Read the full OpenCode session that ran out of quota; identify why it died and what it left behind.
+- Fix the bugs found; state honestly which features were actually tested.
+- "Let's make it work with nim" — switch the LLM provider to NVIDIA NIM.
+
+### Root cause of the outage
+Provider quota, not context exhaustion. OpenRouter free tier is 50 requests/day per account
+(`free-models-per-day`), shared across all `:free` models. Both the OpenCode session and this app
+consumed it. The key itself is valid (`/api/v1/key` returns 200); only the daily free allowance
+was exhausted. Reset was 2026-12-10 08:00 +08:00.
+
+### What changed
+- **Prompt leak fixed** (`llm_service._fallback_response`). On provider failure the patient-simulation
+  fallback appended `"You said: {last_user}"`, echoing the full prompt — which contains
+  `CASE CONTEXT`, key findings and the ground-truth diagnosis — straight to the student. The fallback
+  now returns a neutral in-character line and never echoes the prompt. Regression test added.
+- **Degradation is now visible.** Added `take_fallback_reason()` to `llm_service`;
+  `ChatTurnResponse` gained `degraded` / `degraded_reason`, `rubric_json` gained `degraded`, and the
+  chat UI toasts when a reply or a score came from the fallback instead of the model.
+- **Case repetition root cause fixed** (`case_generator_service._generate_fallback`). Titles are now
+  stable so recent-title exclusion can actually match.
+- **`chat.py` cleanup**: removed a duplicated "last 5 sessions" query and a dead comparison that
+  compared a fresh `case-rand-<uuid>` against recent ids (never matches).
+- **Vite** `allowedHosts` narrowed from `true` to `.ngrok-free.app`, `.ngrok.app`, localhost.
+- **NVIDIA NIM provider support** (`llm_provider` = `nim` | `openrouter`):
+  - NIM is OpenAI-compatible at `https://integrate.api.nvidia.com/v1`; default model
+    `nvidia/nemotron-3.5-super-vl-120b-a12b`.
+  - Key resolves from `NIM_API_KEY` **or** the existing `NVIDIA_NIM_API` alias.
+  - NIM **must not** be sent `response_format`: it consumes the entire budget as
+    `reasoning_content` and returns empty content.
+  - NIM reasoning models spend much of the budget thinking; `nim_max_tokens` (default 3000) is
+    enforced as a floor, otherwise content comes back empty.
+  - `_extract_content` now reads `reasoning_content` as well as `reasoning`.
+- **Score scale normalization** (`scoring_service._normalize_scores`). NIM intermittently reports
+  scores on a 0-10 or 0-1 scale; a correct diagnosis arrived as `diagnosis_score: 10`, which clamps
+  to 10/100. Values are rescaled to 0-100 only when corroborated (correct diagnosis, or an explicit
+  0-10 rubric `max`) so a genuine 9/100 is not inflated to 90.
+- Evaluator prompt now states the 0-100 scale explicitly.
+
+### Validation
+- pytest: **22 passed**, 1 warning (5 new tests for score normalization, 3 for the fallback/leak).
+- frontend build: success.
+- Feature sweep against a live stack: **53/53 checks passed** (health, auth incl. duplicate/bad
+  password/401 paths, cases + diagnosis hiding, random-case variety, chat turn, empty-message 422,
+  auth-required 401, scoring weights `0.6*diag + 0.4*proc`, double-submit 400, post-submit chat 400,
+  history, dashboard, leaderboard, patterns, explicit sessions, unknown case 404).
+- Same sweep repeated through the public ngrok tunnel (Vite proxy -> backend): 53/53.
+- **Real NIM calls confirmed** (not fallback): patient replies `degraded=false` with no leak;
+  evaluator returned a genuine rubric, e.g. wrong diagnosis scored `15/100` with feedback correctly
+  noting the diagnosis contradicted the history. Chat turn ~7-10s, diagnosis ~32s.
+
+### Known limitations
+- Latency with NIM reasoning models: ~7-10s per chat turn, ~32s per diagnosis. UI shows a
+  "Scoring..." state but there is no progress indicator.
+- Browser/visual rendering was never tested (API-level testing only); Qdrant retrieval relevance is
+  unverified beyond write/search plumbing.
+- Entry 013 remains in this log with its inaccurate claims; see the correction entry above.
+
+### Security follow-up (open)
+- The `NVIDIA_NIM_API` key was printed to a local terminal during diagnosis of the NIM integration.
+- The OpenRouter key remains in plaintext in `backend/.env` and the project-root `.env`.
+- Render, ngrok and OpenRouter keys were previously pasted into chat transcripts. All should be rotated.
