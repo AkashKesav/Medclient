@@ -830,3 +830,22 @@ composer and diagnosis form enabled — every request would 409. Two causes: the
 
 ### Validation
 - pytest: 82 passed. 53/53 API checks pass. Frontend build clean.
+
+### Second pass (same browser session, continued)
+- **Leaderboard still showed a failed evaluation.** A row "Real LLM5" with score 0 and
+  feedback "Automatic evaluation failed to parse. Please review manually." was still ranked:
+  it was written before the `score_source`/`degraded` flags existed, so a filter keyed only on
+  those keys let it through. `attempt_is_model_scored` and the leaderboard's SQL filter now also
+  reject the legacy failure feedback. Verified: leaderboard 31 -> 29 rows, that account absent
+  from both the UI table and the API, while genuine evaluations (including an 8.0 scoring row
+  with real reasoning) still rank.
+- **Double-click duplicated work.** Clicking "Start chat" twice created **two** sessions
+  (8 -> 10 measured) — each running a full LLM case generation — with only one navigated to.
+  `setStarting(true)` is React state and does not take effect until the next render, so both
+  clicks passed the guard. Added a `startingRef` flipped synchronously: verified 10 -> 11,
+  exactly one session, single navigation to `/chat/161`.
+- The same re-entry race applied to the chat send and diagnosis submit handlers, each of which
+  could fire a duplicate (and paid) LLM call. Both now use the same ref-lock pattern.
+- New-user empty states verified via the public tunnel: dashboard ("No attempts yet"),
+  history ("No chats yet"), patterns ("No score trend yet") all render guidance rather than
+  blanks or NaN.

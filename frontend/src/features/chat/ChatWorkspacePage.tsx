@@ -21,8 +21,10 @@ export default function ChatWorkspacePage() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const [diagnosis, setDiagnosis] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [result, setResult] = useState<any>(null);
   const [showEntry, setShowEntry] = useState(searchParams.get("entry") === "1");
   const [sendFxKey, setSendFxKey] = useState(0);
@@ -95,7 +97,8 @@ export default function ChatWorkspacePage() {
   async function onSend(e?: FormEvent) {
     e?.preventDefault();
     const content = input.trim();
-    if (!content || !canChat || sending) return;
+    if (!content || !canChat || sending || sendingRef.current) return;
+    sendingRef.current = true;
     setInput("");
     setSending(true);
     setSendFxKey((k) => k + 1);
@@ -117,6 +120,7 @@ export default function ChatWorkspacePage() {
       push(e?.detail || "Failed to send message.", "error");
       setInput(content);
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
@@ -124,6 +128,10 @@ export default function ChatWorkspacePage() {
   async function onSubmitDiagnosis(e: FormEvent) {
     e.preventDefault();
     if (!diagnosis.trim() || !session || session.status !== "active") return;
+    // `submitting` state lags a render, so a fast double-submit sent two scoring requests
+    // (the second 400s, but only after the server had already started evaluating).
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const res = await submitDiagnosis(sid, diagnosis.trim());
@@ -137,6 +145,7 @@ export default function ChatWorkspacePage() {
     } catch (e: any) {
       push(e?.detail || "Could not submit diagnosis.", "error");
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }

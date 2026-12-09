@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { createRandomSession, getDashboardSummary, type DashboardSummary } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
@@ -27,6 +27,7 @@ export default function DashboardPage() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
   const quote = useMemo(() => quoteOfDay(), []);
 
   useEffect(() => {
@@ -42,6 +43,11 @@ export default function DashboardPage() {
   }, [push]);
 
   async function startChat() {
+    // `starting` is React state and does not update until the next render, so a fast
+    // double-click starts two requests — each generating a case and creating a session,
+    // with only one navigated to. A ref flips synchronously and blocks the second click.
+    if (startingRef.current) return;
+    startingRef.current = true;
     setStarting(true);
     try {
       const res = await createRandomSession();
@@ -52,6 +58,7 @@ export default function DashboardPage() {
     } catch (e: any) {
       push(e?.detail || "Could not start a chat. Please try again.", "error");
     } finally {
+      startingRef.current = false;
       setStarting(false);
     }
   }
