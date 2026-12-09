@@ -13,6 +13,10 @@ export default function ChatWorkspacePage() {
 
   const [session, setSession] = useState<any>(null);
   const [caseInfo, setCaseInfo] = useState<any>(null);
+  // A session whose case can no longer be resolved cannot be chatted with or scored: every
+  // turn returns 409. Track that explicitly so the UI disables the controls and says why,
+  // instead of showing the raw case id and letting the student type into a dead room.
+  const [caseMissing, setCaseMissing] = useState(false);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(true);
@@ -32,7 +36,15 @@ export default function ChatWorkspacePage() {
         setMessages(s.messages || []);
         if (s?.latest_attempt) setResult(s.latest_attempt);
         if (s?.case_id) {
-          try { setCaseInfo(await getCase(s.case_id)); } catch { /* ignore */ }
+          try {
+            setCaseInfo(await getCase(s.case_id));
+            setCaseMissing(false);
+          } catch (err: any) {
+            // 404 here means the case is gone and this session can no longer be scored.
+            if (err?.status === 404) {
+              setCaseMissing(true);
+            }
+          }
         }
       } catch (e: any) {
         push(e?.detail || "Could not load chat session.", "error");
@@ -76,7 +88,9 @@ export default function ChatWorkspacePage() {
     return () => clearTimeout(t);
   }, [showEntry, loading, searchParams, setSearchParams]);
 
-  const canChat = session?.status === "active" && !submitting;
+  // A session whose case is gone cannot accept turns or a diagnosis (the API returns 409),
+  // so gate the controls on it rather than letting the request fail after the fact.
+  const canChat = session?.status === "active" && !submitting && !caseMissing;
 
   async function onSend(e?: FormEvent) {
     e?.preventDefault();
@@ -127,7 +141,9 @@ export default function ChatWorkspacePage() {
     }
   }
 
-  const title = caseInfo?.title || session?.case_id || "Clinical case";
+  // Never fall back to the raw case_id: it is an internal identifier and reads as gibberish
+  // to a student (e.g. "case-ghost-ui-001" as the page heading).
+  const title = caseInfo?.title || (caseMissing ? "This case is no longer available" : "Clinical case");
 
   const statusBadge = useMemo(() => {
     const s = session?.status || "loading";
@@ -160,7 +176,7 @@ export default function ChatWorkspacePage() {
             <h1 className="text-2xl font-semibold text-slate-900">{title}</h1>
             {statusBadge}
           </div>
-          <p className="text-sm text-slate-500 mt-1">{caseInfo?.specialty ? `${caseInfo.specialty} • ${caseInfo.difficulty || "case"}` : "Take history and submit your diagnosis when ready."}</p>
+          <p className="text-sm text-slate-500 mt-1">{caseMissing ? "This session cannot be scored." : caseInfo?.specialty ? `${caseInfo.specialty} • ${caseInfo.difficulty || "case"}` : "Take history and submit your diagnosis when ready."}</p>
         </div>
       </div>
 
@@ -182,6 +198,12 @@ export default function ChatWorkspacePage() {
             {messages.map((m) => (
               <MessageBubble key={m.id} role={m.role} content={m.content} />
             ))}
+            {caseMissing && (
+              <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800">
+                This case is no longer available, so the conversation and scoring are disabled.
+                Start a new chat from the dashboard.
+              </div>
+            )}
             {sending && (
               <div className="flex justify-start">
                 <div className="max-w-[75%] rounded-2xl rounded-bl-md bg-white border border-slate-200 px-4 py-3 text-sm text-slate-500 shadow-sm">
@@ -224,7 +246,7 @@ export default function ChatWorkspacePage() {
           <div className="rounded-2xl border border-slate-200 p-4">
             <p className="text-xs uppercase tracking-wide text-slate-400">Case brief</p>
             <h2 className="mt-2 font-semibold text-slate-900">{title}</h2>
-            <p className="mt-2 text-sm text-slate-600">{caseInfo?.description || "Gather history, ask focused questions, and form a diagnosis."}</p>
+            <p className="mt-2 text-sm text-slate-600">{caseMissing ? "The clinical details for this case are unavailable." : caseInfo?.description || "Gather history, ask focused questions, and form a diagnosis."}</p>
             {Array.isArray(caseInfo?.symptoms) && caseInfo.symptoms.length > 0 && (
               <div className="mt-3">
                 <p className="text-xs font-medium text-slate-500 mb-2">Possible presenting areas (for simulation)</p>
@@ -246,12 +268,12 @@ export default function ChatWorkspacePage() {
                 onChange={(e) => setDiagnosis(e.target.value)}
                 rows={4}
                 placeholder="e.g. Acute coronary syndrome"
-                disabled={session?.status !== "active" || submitting}
+                disabled={session?.status !== "active" || submitting || caseMissing}
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-accent focus:ring-4 focus:ring-accent/10 disabled:bg-slate-50"
               />
               <button
                 type="submit"
-                disabled={session?.status !== "active" || submitting || !diagnosis.trim()}
+                disabled={session?.status !== "active" || submitting || caseMissing || !diagnosis.trim()}
                 className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 {submitting ? "Scoring..." : session?.status === "submitted" ? "Diagnosis submitted" : "Submit diagnosis"}

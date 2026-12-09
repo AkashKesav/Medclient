@@ -790,3 +790,43 @@ The pattern is "a failure silently yields plausible-looking default data". Found
 - Truncation retry can raise evaluator latency to ~60s in the worst case (three attempts).
 - A handful of pre-existing fabricated attempts remain in the database; they are now invisible
   to every consumer rather than being deleted.
+
+---
+
+## Entry 020 - 2026-12-09 (browser UI pass — one real UI bug found and fixed)
+
+`chrome-mcp` is **not installed** on this machine (`where chrome-mcp` empty, no npm package).
+Browser testing used `agent-browser` 0.45.0 (Chrome over CDP), which is the installed
+equivalent; that is the tooling used for every check below.
+
+### UI walkthrough (real browser, console watched throughout)
+Login → register (duplicate correctly shows the generic message) → dashboard → start chat →
+send message → submit diagnosis → reload → history → leaderboard → patterns → settings.
+Console clean apart from Vite HMR. Specific results:
+- **Scoring works in the UI**: `81/100`, `Diagnosis95 / Process60`, real feedback, six clearly
+  different rubric values (60/65/75/70/50/95) — not the flat fabricated `8`.
+- Score card survives a reload with the full breakdown.
+- Login throttle surfaces in the UI: attempts 1-5 show "Incorrect email or password", attempt 6
+  shows "Too many failed sign-in attempts. Try again in 285 seconds."
+- Malformed token in `localStorage` recovers to `/login` rather than a blank page.
+- Submitted sessions correctly disable the composer ("This session is no longer active.").
+- Mobile 390x844: `scrollWidth === 390`, no horizontal overflow on chat.
+- Reduced motion: overlay `animation-name: none`, `duration: 0s`.
+- Degraded LLM path: forced `degraded: true` on a /messages response; the toast
+  "The AI patient is temporarily unavailable (model provider error)." appeared in the DOM.
+
+### UI bug found and fixed
+Opening a session whose case is gone rendered the **raw case id as the page heading**
+("case-ghost-ui-001"), showed "Take history and submit your diagnosis when ready", and left the
+composer and diagnosis form enabled — every request would 409. Two causes: the case fetch used
+`catch { /* ignore */ }`, and the title fell back to `session.case_id`.
+
+- `ChatWorkspacePage` now tracks `caseMissing` from a 404 on the case fetch.
+- Title never falls back to the raw id; shows "This case is no longer available".
+- Composer and diagnosis form are disabled, the subtitle reads "This session cannot be scored.",
+  and an amber notice explains that the conversation and scoring are disabled.
+- Verified in the browser: heading, notice and all four disabled controls render as intended,
+  while a valid case still renders normally (81/100 score card intact).
+
+### Validation
+- pytest: 82 passed. 53/53 API checks pass. Frontend build clean.
