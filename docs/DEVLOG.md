@@ -463,3 +463,59 @@ was exhausted. Reset was 2026-12-10 08:00 +08:00.
 - The `NVIDIA_NIM_API` key was printed to a local terminal during diagnosis of the NIM integration.
 - The OpenRouter key remains in plaintext in `backend/.env` and the project-root `.env`.
 - Render, ngrok and OpenRouter keys were previously pasted into chat transcripts. All should be rotated.
+
+---
+
+## Entry 015 - 2026-12-09 (Qdrant relevance verified, similarity floor, greeting fix)
+
+### Request
+- Verify Qdrant retrieval relevance for real (previously unproven beyond write/search plumbing).
+- Fix the dashboard greeting truncating a multi-word name ("UI Test Student" -> "Welcome back, UI").
+
+### Qdrant relevance: verified, and a defect found
+Embeddings were already real: `EMBEDDING_PROVIDER=openrouter`,
+`openai/text-embedding-3-small`, 1536 dimensions matching `QDRANT_VECTOR_SIZE`. Measured
+cosine similarity directly: identical text = **1.0000**, unrelated text ("chest pain" vs
+"my tooth hurts") = **0.2870**. The vectors are semantic, not mock hashes.
+
+Retrieval ranking was also verified on real stored points for student 13 (12 points,
+40 `turn_summary` / 22 `attempt_outcome` across the collection):
+
+| Query | Top hits |
+|---|---|
+| "chest pain and shortness of breath" | 0.4858 chest pain, 0.4498 breathlessness, 0.4278 chest-pain attempt |
+| "painful urination" | 0.4464 UTI attempt, 0.4346 UTI turn, 0.4051 urinary diagnosis |
+| "severe headache with nausea" | 0.2492 / 0.2434 / 0.2422 — all unrelated cases |
+
+**Defect:** `QdrantMemoryStore.search` returned `top_k` unconditionally. The headache query
+has no matching memory, yet five weak matches (~0.24) were returned and injected into the
+patient-simulation prompt as "LEARNER MEMORY INSIGHTS", presented as if relevant.
+
+**Fix:** added `MEMORY_MIN_SCORE` (default `0.30`) and filter results below it in
+`search()`. Verified after the fix: the chest-pain query still returns its 5 genuine matches
+(scores 0.417-0.486), while the unrelated headache query now returns 0 and the prompt
+correctly renders "No prior student memory found."
+
+Also confirmed cross-student isolation: a search for student 13 returned 10 results and
+**0** belonging to another student.
+
+### Greeting fix
+`DashboardPage` rendered `user?.name?.split(" ")[0]`, so "UI Test Student" became
+"Welcome back, UI". Now uses the trimmed full name; verified in the browser as
+"Welcome back, UI Test Student".
+
+### Validated end-to-end
+Live chat turn on a new stroke case: `memory_context_used: 2` (0.455, 0.419),
+`degraded: false`, no prompt leak. Note the retrieved memories came from the learner's
+*previous appendicitis case* — memory is learner-scoped by design and is not filtered by
+`case_id`, so it carries cross-case signals rather than same-case context.
+
+### Validation
+- pytest: **26 passed** (4 new relevance/threshold tests).
+- frontend build: success.
+- 53/53 API feature checks still pass.
+
+### Still not tested
+- Visual/animation appearance and mobile viewport (agent-browser has no resize command).
+- Whether the LLM actually *uses* the memory context to adapt its behaviour; only that the
+  context reaches the prompt.

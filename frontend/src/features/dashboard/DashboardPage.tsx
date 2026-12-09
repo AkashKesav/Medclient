@@ -64,7 +64,7 @@ export default function DashboardPage() {
         <p className="text-sm text-slate-500">Dashboard</p>
         <div className="flex items-end justify-between gap-4 flex-wrap">
           <div>
-            <h1 className="text-3xl font-semibold text-slate-900">Welcome back, {user?.name?.split(" ")[0] || "Student"}</h1>
+            <h1 className="text-3xl font-semibold text-slate-900">Welcome back, {user?.name?.trim() || "Student"}</h1>
             <p className="text-slate-500 mt-1">Practice a case, review your feedback, and track your progress.</p>
           </div>
           <div className="text-sm text-slate-500">{new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</div>

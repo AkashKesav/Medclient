@@ -78,11 +78,15 @@ class QdrantMemoryStore:
                 )
 
             results: list[dict[str, Any]] = []
+            min_score = self.settings.memory_min_score
             for p in points:
+                score = float(getattr(p, "score", 0.0) or 0.0)
+                if min_score > 0 and score < min_score:
+                    continue
                 results.append(
                     {
                         "id": str(p.id),
-                        "score": float(getattr(p, "score", 0.0) or 0.0),
+                        "score": score,
                         "payload": p.payload or {},
                     }
                 )

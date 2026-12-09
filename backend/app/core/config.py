@@ -77,6 +77,10 @@ class Settings(BaseSettings):
     qdrant_collection: str = "medical_chat_memory"
     qdrant_vector_size: int = 1536
     memory_top_k: int = 5
+    # Minimum cosine similarity for a memory point to be considered relevant.
+    # Without a floor, an unrelated query still returns top_k weak matches (e.g. 0.24)
+    # that get injected into the prompt as if they were about this student's topic.
+    memory_min_score: float = 0.30
 
     dgraph_addr: str = ""
 
