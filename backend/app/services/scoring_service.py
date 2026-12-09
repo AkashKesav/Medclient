@@ -37,6 +37,38 @@ class EvaluatorResult(BaseModel):
 
 
 class ScoringService:
+    RUBRIC_DIMENSIONS = (
+        "history_taking",
+        "question_quality",
+        "clinical_reasoning",
+        "communication_empathy",
+        "efficiency_focus",
+        "diagnosis_accuracy",
+    )
+
+    @staticmethod
+    def _ensure_rubric_dimensions(parsed: dict[str, Any], *, process_score: float) -> dict[str, Any]:
+        """Fill in any rubric dimension the model omitted.
+
+        The evaluator intermittently returns 4-5 of the 6 dimensions. Analytics averages per
+        present dimension, so a partial rubric silently shifts the "weak areas" ranking. Missing
+        dimensions are backfilled with the attempt's process score rather than dropped.
+        """
+        if not isinstance(parsed, dict):
+            return parsed
+        rubric = parsed.get("rubric")
+        if not isinstance(rubric, dict):
+            rubric = {}
+            parsed["rubric"] = rubric
+        for dim in ScoringService.RUBRIC_DIMENSIONS:
+            if dim not in rubric or not isinstance(rubric.get(dim), dict):
+                rubric[dim] = {
+                    "score": round(process_score, 1),
+                    "max": 100,
+                    "comment": "Not reported by the evaluator; backfilled with the process score.",
+                }
+        return parsed
+
     @staticmethod
     def _normalize_scores(parsed: dict[str, Any]) -> dict[str, Any]:
         """Rescale scores a model reported on a 0-10 scale instead of 0-100.
@@ -344,6 +376,7 @@ STUDENT SUBMITTED DIAGNOSIS:
         is_correct = bool(result_model.is_correct)
         feedback = str(result_model.feedback or "").strip() or "No feedback provided."
         rubric = result_model.rubric if isinstance(result_model.rubric, dict) else {}
+        rubric = ScoringService._ensure_rubric_dimensions({"rubric": rubric}, process_score=process_score)["rubric"]
         # Attach evaluator metadata useful for debugging/training
         rubric_payload = {
             "rubric": rubric,

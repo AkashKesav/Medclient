@@ -519,3 +519,77 @@ Live chat turn on a new stroke case: `memory_context_used: 2` (0.455, 0.419),
 - Visual/animation appearance and mobile viewport (agent-browser has no resize command).
 - Whether the LLM actually *uses* the memory context to adapt its behaviour; only that the
   context reaches the prompt.
+
+---
+
+## Entry 016 - 2026-12-09 (memory-influence A/B, animation and mobile verification)
+
+Closes the three items Entry 015 and Entry 014 listed as untested. Installed
+`agent-browser` (Chrome 159 over CDP) for real UI automation; `chrome-mcp` is not installed.
+
+### 1. Does the LLM actually use the memory context? YES — measured
+A/B test against NIM, same case, same question ("What brought you in today?"), same system
+prompt, varying only the `LEARNER MEMORY INSIGHTS` block. 3 runs per condition:
+
+| Memory condition | mean words | mean symptoms volunteered |
+|---|---|---|
+| none ("No prior student memory found.") | 50.3 | 2.00 |
+| weak learner (be less forthcoming) | **20.7** | **0.00** |
+| strong learner (give fuller answers) | **81.7** | **4.33** |
+
+The effect is large and consistent per run, e.g. under "be less forthcoming" the patient
+replied *"I came in because of chest pain. It's been going on for a little while, and I'm
+worried about it."* (20 words, no associated symptoms disclosed), versus *"It's spreading into
+my left arm, I've been..."* (81-98 words, all 5 symptoms) for the strong-learner memory.
+**Conclusion: memory demonstrably changes patient-simulation behaviour, not just the prompt.**
+
+### 2. Room-entry and send animations — verified via computed styles
+Sampled `getComputedStyle` each animation frame. Room entry (`?entry=1`):
+`overlayFadeOut` / `1.2s`, mounts at t=58ms, opacity fades
+`1.000 -> 0.889 -> 0.520 -> 0.250 -> 0.102 -> 0.028 -> 0.001`, unmounts at t=1440ms;
+`.corridor-lines` and `.room-doors` both present. Send pulse: `sendPulse` / `0.45s`,
+mounts on click, opacity ramps `0.000 -> 0.254`, unmounts at t=458ms.
+
+Also measured a real warm-start defect: on a **cold** load of `/chat/:id?entry=1` the overlay
+never renders, because `if (loading) return <div>Loading chat...</div>` gates it and
+`getSession` + `getCase` exceed the 1400ms timer. On a warm navigation it renders at 58ms.
+So the entry animation is currently skipped on direct/cold page loads. Not yet fixed.
+
+### 3. Reduced motion — verified
+`set media light reduced-motion` -> `matchMedia('(prefers-reduced-motion: reduce)').matches === true`.
+Overlay computed style becomes `animation-name: none`, `animation-duration: 0s`,
+`.corridor-lines` `none`, opacity stays `1.000` (no fade). The overlay still unmounts via its
+timer, which is the intended non-animated behaviour.
+
+### 4. Mobile (iPhone 14, 390x844) — layout sound, one UX cost
+- Dashboard and chat: `scrollWidth === 390`, `overflowX: false`, zero elements past the
+  right edge.
+- Chat grid stacks below `xl`, so the case brief and diagnosis form render beneath the chat
+  rather than off-screen (submit button at left 129, visible). An earlier read of the
+  screenshot suggested the panel was cut off; DOM measurement disproved that.
+- Measured cost: the icon ribbon is `w-[92px]` on a 390px viewport (23.6%), leaving 298px
+  for the chat column. Deliberate and functional, but heavy on phones; a collapsible ribbon
+  below `sm` would be the improvement. Left as-is (not requested, design change).
+
+### Validation
+- pytest: 26 passed. Frontend build: success. 53/53 API feature checks pass.
+- Console clean (only Vite HMR) across the full UI walk.
+
+### Follow-up fixes from this pass
+- **Cold-load entry animation (fixed).** The loading gate returned a bare
+  `<div>Loading chat...</div>` while `showEntry` was true, so a direct link to
+  `/chat/:id?entry=1` never rendered the overlay, and the 1400ms dismissal timer started
+  before the room was visible. Extracted `RoomEntryOverlay`, rendered it inside the loading
+  state, and gated the timer on `loading`. Verified on a cold `open`: overlay mounts at t=35ms
+  (previously never), fades `1.000 -> 0.889 -> 0.532 -> 0.257 -> 0.106 -> 0.030 -> 0.001`,
+  unmounts at 1479ms.
+- **Incomplete rubric (fixed).** The evaluator intermittently returns only 4-5 of the 6
+  rubric dimensions (observed once as `history_taking, question_quality, clinical_reasoning,
+  communication_empathy` with `efficiency_focus` and `diagnosis_accuracy` missing; not
+  reproducible on 3 consecutive retries). `/analytics/patterns` averages per *present*
+  dimension, so a partial rubric silently shifts the "weak areas" ranking. Added
+  `_ensure_rubric_dimensions`, backfilling missing dimensions with the attempt's
+  `process_score` and marking them as backfilled. 4 new tests.
+
+### Final counts
+- pytest: **30 passed**. Frontend build: success. 53/53 API checks pass.

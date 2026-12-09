@@ -64,13 +64,17 @@ export default function ChatWorkspacePage() {
 
   useEffect(() => {
     if (!showEntry) return;
+    // Start the dismissal timer only once the room is actually on screen. On a cold load
+    // the loading gate renders first and fetching the session/case can exceed the timer,
+    // which used to swallow the entry animation entirely.
+    if (loading) return;
     const t = setTimeout(() => {
       setShowEntry(false);
       searchParams.delete("entry");
       setSearchParams(searchParams, { replace: true });
     }, 1400);
     return () => clearTimeout(t);
-  }, [showEntry, searchParams, setSearchParams]);
+  }, [showEntry, loading, searchParams, setSearchParams]);
 
   const canChat = session?.status === "active" && !submitting;
 
@@ -136,7 +140,16 @@ export default function ChatWorkspacePage() {
     return <span className={`px-2.5 py-1 rounded-full text-xs border ${map[s] || map.loading}`}>{s}</span>;
   }, [session?.status]);
 
-  if (loading) return <div className="p-8 text-slate-500">Loading chat...</div>;
+  if (loading) {
+    // Show the room-entry overlay immediately so a direct link to a session still plays the
+    // arrival animation instead of being swallowed by the loading gate.
+    return (
+      <div className="min-h-screen relative flex items-center justify-center bg-gradient-to-b from-[#f8f7fc] to-[#efeafd]">
+        {showEntry && <RoomEntryOverlay title="Patient room" />}
+        <div className="p-8 text-slate-500">Loading chat...</div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f7f6fb]">
@@ -155,19 +168,7 @@ export default function ChatWorkspacePage() {
         {/* Chat area */}
         <div className="relative min-h-0 flex flex-col border-r border-slate-200 bg-gradient-to-b from-[#f8f7fc] to-[#efeafd]">
           {/* Vertical room-entry animation (no zoom) */}
-          {showEntry && (
-            <div className="room-entry-overlay absolute inset-0 z-20 overflow-hidden pointer-events-none">
-              <div className="corridor-lines" />
-              <div className="room-doors" />
-              <div className="absolute inset-0 flex items-center justify-center">
-                <div className="rounded-2xl bg-white/90 backdrop-blur border border-white/70 shadow-soft px-6 py-4 text-center">
-                  <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Entering room</p>
-                  <p className="mt-2 text-lg font-semibold text-slate-900">{title}</p>
-                  <p className="text-sm text-slate-500 mt-1">Patient is being seated...</p>
-                </div>
-              </div>
-            </div>
-          )}
+          {showEntry && <RoomEntryOverlay title={title} />}
 
           {/* send animation */}
           {sendFxKey > 0 && <div key={sendFxKey} className="send-pulse z-10" />}
@@ -279,6 +280,22 @@ export default function ChatWorkspacePage() {
             </div>
           )}
         </aside>
+      </div>
+    </div>
+  );
+}
+
+function RoomEntryOverlay({ title }: { title: string }) {
+  return (
+    <div className="room-entry-overlay absolute inset-0 z-20 overflow-hidden pointer-events-none">
+      <div className="corridor-lines" />
+      <div className="room-doors" />
+      <div className="absolute inset-0 flex items-center justify-center">
+        <div className="rounded-2xl bg-white/90 backdrop-blur border border-white/70 shadow-soft px-6 py-4 text-center">
+          <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Entering room</p>
+          <p className="mt-2 text-lg font-semibold text-slate-900">{title}</p>
+          <p className="text-sm text-slate-500 mt-1">Patient is being seated...</p>
+        </div>
       </div>
     </div>
   );
