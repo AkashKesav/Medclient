@@ -31,8 +31,12 @@ def get_summary(db: Session = Depends(get_db), current_user: User = Depends(get_
         best_score=round(max((a.total_score for a in attempts), default=0.0), 2),
     )
 
+    # Resolve all referenced cases in one Dgraph round-trip instead of one per attempt.
+    selected = attempts[:6]
+    cases_by_id = CaseService.get_cases([a.case_id for a in selected])
+
     def to_prev(a: DiagnosisAttempt) -> PreviousScore:
-        case = CaseService.get_case(a.case_id) or {}
+        case = cases_by_id.get(a.case_id) or {}
         return PreviousScore(
             attempt_id=a.id,
             session_id=a.session_id,

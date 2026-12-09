@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import analytics, auth, cases, chat, dashboard, health, leaderboard
 from app.core.config import get_settings
+from app.core.security import decode_access_token
 from app.db.dgraph import dgraph_store
 from app.db.postgres import Base, engine
 from app.db.qdrant import qdrant_store
@@ -52,13 +53,22 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
         response.headers["X-Request-ID"] = request_id
+        # Identify the caller from the bearer token when present so auth failures and
+        # per-user behaviour can be traced. The token itself is never logged.
+        user_id = "-"
+        auth_header = request.headers.get("Authorization") or ""
+        if auth_header.lower().startswith("bearer "):
+            claims = decode_access_token(auth_header[7:].strip())
+            if claims:
+                user_id = str(claims.get("sub", "-"))
         logger.info(
-            "request method=%s path=%s status=%s duration_ms=%s request_id=%s",
+            "request method=%s path=%s status=%s duration_ms=%s request_id=%s user_id=%s",
             request.method,
             request.url.path,
             response.status_code,
             duration_ms,
             request_id,
+            user_id,
         )
         return response
 

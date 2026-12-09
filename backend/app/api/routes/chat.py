@@ -91,8 +91,9 @@ def list_sessions(
         ).all()
     )
     items: list[SessionHistoryItem] = []
+    cases_by_id = CaseService.get_cases([s.case_id for s in sessions])
     for s in sessions:
-        case = CaseService.get_case(s.case_id) or {}
+        case = cases_by_id.get(s.case_id) or {}
         latest_score = db.scalar(
             select(func.max(DiagnosisAttempt.total_score)).where(DiagnosisAttempt.session_id == s.id)
         )

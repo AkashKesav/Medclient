@@ -662,3 +662,57 @@ store is needed if the app is ever scaled horizontally.
 ### Validation
 - pytest: **42 passed** (7 new for the throttle, 5 for the learner profile).
 - Frontend build: success. 53/53 API checks pass with the throttle enabled.
+
+---
+
+## Entry 018 - 2026-12-09 (remaining audit issues fixed)
+
+### How Dgraph and Qdrant combine (documented at request)
+There is **no federated query**. Each chat turn performs two independent lookups in Python
+and merges them into one prompt. The join key is `student_id` (the Postgres user id), not a
+graph edge:
+- **Dgraph** — `CaseService.get_case(session.case_id)` -> DQL `eq(case_id, $case_id)` over
+  `Case` nodes: symptoms, key findings, red flags, ideal questions, persona, ground truth.
+  The `ClinicalConcept` edges exist but are **not traversed** on this path.
+- **Qdrant** — `search(student_id=user.id, ...)`; a hard `student_id` filter plus cosine
+  similarity over 1536-dim `text-embedding-3-small`, floored at `MEMORY_MIN_SCORE`.
+- **Merge** in `ChatService.handle_student_message` into `CASE CONTEXT` (Dgraph) +
+  `LEARNER PROFILE` (Qdrant) + `CONVERSATION SO FAR` (Postgres).
+
+Both stores are best-effort and degrade independently (`None`/`[]`), so neither blocks a turn.
+Because the Qdrant filter is `student_id` only, recall is **cross-case by design**: a stroke
+case retrieves that student's appendicitis memories. `case_id` is stored on every point but
+never used as a filter.
+
+### Fixes (all verified live)
+1. **JWT placeholder secret.** `Settings` now rejects `change-me-in-production` / empty when
+   `APP_ENV` is not development. Verified: with `APP_ENV=production` the process refuses to
+   start (exit 1).
+2. **Throttle shared across workers.** Moved from process memory to Postgres
+   (`login_failures` table, migration `0002_login_failures`), so every uvicorn worker sees the
+   same lockout state; an in-process counter would multiply allowed attempts by worker count.
+   Fails open on DB errors. Verified: row persists (`failure_count=5`), 5x401 then 429.
+3. **Leaderboard pagination.** `limit` (1-200, default 50) and `offset`. Verified: pages
+   disjoint, `limit=9999` -> 422.
+4. **N+1 case lookups.** Added `DgraphStore.get_cases` (one Dgraph query with an OR block of
+   `eq` filters, `func: has(case_id)`) and `CaseService.get_cases`. `list_sessions` and
+   `dashboard/summary` now resolve all cases in one round-trip. Verified: identical results,
+   9.3ms -> 2.5ms for 5 ids (3.7x).
+5. **Actor not logged.** The request middleware now decodes the bearer token and logs
+   `user_id` (the token itself is never logged).
+6. **Account enumeration.** Register no longer returns 409 "Email already registered" (an
+   existence oracle); it returns a generic 400 pointing to sign-in.
+7. **Bug introduced and caught during this work:** a `sed`-style replace turned
+   `_safe_rollback` into a recursive call (`_safe_rollback` calling itself). Fixed; the
+   fail-open test covers that path.
+
+### Validation
+- pytest: **48 passed** (4 new JWT-secret guard tests, 9 throttle tests incl. shared-worker
+  and fail-open, 5 learner profile).
+- Frontend build: success. 53/53 API checks pass.
+- Alembic `0002_login_failures` applied to the live database.
+
+### Still open (lower severity)
+- Qdrant recall is not filtered by `case_id` (design question, not a defect).
+- No Alembic check in CI that migrations match models.
+- Frontend has no pagination UI for the leaderboard yet.

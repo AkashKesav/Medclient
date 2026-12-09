@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -13,6 +13,8 @@ router = APIRouter(prefix="/leaderboard", tags=["leaderboard"])
 
 @router.get("", response_model=list[LeaderboardEntry])
 def get_leaderboard(
+    limit: int = Query(default=50, ge=1, le=200, description="Max rows to return."),
+    offset: int = Query(default=0, ge=0, description="Rows to skip."),
     db: Session = Depends(get_db),
     _current_user=Depends(get_current_user),
 ):
@@ -28,6 +30,8 @@ def get_leaderboard(
         .join(DiagnosisAttempt, DiagnosisAttempt.user_id == User.id)
         .group_by(User.id, User.name)
         .order_by(func.coalesce(func.avg(DiagnosisAttempt.total_score), 0.0).desc(), func.count(DiagnosisAttempt.id).desc())
+        .offset(offset)
+        .limit(limit)
     )
 
     rows = db.execute(stmt).all()

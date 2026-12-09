@@ -29,6 +29,40 @@ class CaseService:
         return None
 
     @staticmethod
+    def get_cases(case_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Resolve many cases in one Dgraph query instead of one round-trip per id.
+
+        `get_case` is a network call, so calling it per row in a history/dashboard list
+        scales linearly with the number of rows. Any id that cannot be resolved is simply
+        omitted from the mapping (callers fall back per id).
+        """
+        wanted = [str(cid) for cid in dict.fromkeys(case_ids) if cid]
+        if not wanted:
+            return {}
+
+        resolved: dict[str, dict[str, Any]] = {}
+        try:
+            for case in dgraph_store.get_cases(wanted):
+                cid = str(case.get("case_id") or "")
+                if cid:
+                    resolved[cid] = case
+        except Exception:  # noqa: BLE001
+            resolved = {}
+
+        # Fall back per id for anything Dgraph did not return (cache / defaults).
+        from app.services.case_data import DEFAULT_CASES
+
+        defaults = {c["case_id"]: c for c in DEFAULT_CASES}
+        for cid in wanted:
+            if cid in resolved:
+                continue
+            if cid in _GENERATED_CASE_CACHE:
+                resolved[cid] = _GENERATED_CASE_CACHE[cid]
+            elif cid in defaults:
+                resolved[cid] = defaults[cid]
+        return resolved
+
+    @staticmethod
     def list_cases() -> list[dict[str, Any]]:
         cases = dgraph_store.list_cases()
         if cases:

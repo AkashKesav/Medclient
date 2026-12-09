@@ -269,6 +269,50 @@ class DgraphStore:
         finally:
             txn.discard()
 
+    def get_cases(self, case_ids: list[str]) -> list[dict[str, Any]]:
+        """Fetch many cases in a single Dgraph query.
+
+        Dgraph has no list form of `eq`, so this issues one query with an OR block of
+        `eq(case_id, $idN)` filters. One round-trip regardless of how many ids are requested.
+        """
+        if not self.client:
+            return []
+        ids = [str(c) for c in dict.fromkeys(case_ids) if c]
+        if not ids:
+            return []
+
+        variables = {f"$id{i}": cid for i, cid in enumerate(ids)}
+        var_decls = ", ".join(f"$id{i}: string" for i in range(len(ids)))
+        filters = " OR ".join(f"eq(case_id, $id{i})" for i in range(len(ids)))
+        query = f"""
+        query GetCases({var_decls}) {{
+          cases(func: has(case_id), first: {len(ids) * 4}) @filter({filters}) {{
+            uid
+            case_id
+            title
+            description
+            diagnosis
+            difficulty
+            specialty
+            symptoms
+            key_findings
+            red_flags
+            ideal_questions
+            patient_persona
+          }}
+        }}
+        """
+        txn = self.client.txn(read_only=True)
+        try:
+            res = txn.query(query, variables=variables)
+            data = json.loads(res.json)
+            return data.get("cases", []) or []
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Dgraph batch case fetch failed: %s", exc)
+            return []
+        finally:
+            txn.discard()
+
     def get_case(self, case_id: str) -> dict[str, Any] | None:
         if not self.client:
             return None

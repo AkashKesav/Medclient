@@ -44,6 +44,23 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
 
+    @field_validator("jwt_secret_key")
+    @classmethod
+    def reject_placeholder_secret_in_production(cls, value: str) -> str:
+        # A placeholder secret signs forgeable tokens. Refuse to start outside development
+        # rather than silently accepting one.
+        env = os.getenv("APP_ENV", "development").strip().lower()
+        if env not in {"development", "dev", "test", "local"} and value in {
+            "change-me-in-production",
+            "",
+            "secret",
+        }:
+            raise ValueError(
+                "JWT_SECRET_KEY is still the placeholder value. Set a real secret before "
+                f"running with APP_ENV={env}."
+            )
+        return value
+
     # Brute-force brake on login. Without this, bcrypt's ~4.6 attempts/sec is the only
     # limit, which allows sustained online password guessing.
     login_max_failures: int = 5
