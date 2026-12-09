@@ -9,6 +9,7 @@ from app.models.user import User
 from app.models.chat import ChatSession
 from app.schemas.chat import (
     ChatSessionCreate,
+    ChatSessionDetail,
     ChatSessionOut,
     ChatTurnResponse,
     DiagnosisAttemptOut,
@@ -109,7 +110,7 @@ def list_sessions(
     return items
 
 
-@router.get("/sessions/{session_id}", response_model=ChatSessionOut)
+@router.get("/sessions/{session_id}", response_model=ChatSessionDetail)
 def get_session(
     session_id: int,
     db: Session = Depends(get_db),
@@ -119,7 +120,17 @@ def get_session(
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     session.messages = ChatService.list_messages(db, session.id)  # type: ignore[attr-defined]
-    return session
+    # Include the latest attempt so the score card survives a page reload.
+    latest_attempt = db.scalar(
+        select(DiagnosisAttempt)
+        .where(DiagnosisAttempt.session_id == session.id)
+        .order_by(DiagnosisAttempt.created_at.desc(), DiagnosisAttempt.id.desc())
+    )
+    detail = ChatSessionDetail.model_validate(session)
+    detail.latest_attempt = (
+        DiagnosisAttemptOut.model_validate(latest_attempt) if latest_attempt else None
+    )
+    return detail
 
 
 @router.post("/sessions/{session_id}/messages", response_model=ChatTurnResponse)

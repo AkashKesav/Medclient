@@ -35,6 +35,12 @@ class ChatSessionOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ChatSessionDetail(ChatSessionOut):
+    """Session detail, including the latest scored attempt if one exists."""
+
+    latest_attempt: DiagnosisAttemptOut | None = None
+
+
 class ChatTurnResponse(BaseModel):
     session_id: int
     user_message: MessageOut

@@ -30,6 +30,7 @@ export default function ChatWorkspacePage() {
         const s = await getSession(sid);
         setSession(s);
         setMessages(s.messages || []);
+        if (s?.latest_attempt) setResult(s.latest_attempt);
         if (s?.case_id) {
           try { setCaseInfo(await getCase(s.case_id)); } catch { /* ignore */ }
         }
@@ -269,10 +270,46 @@ export default function ChatWorkspacePage() {
                 <div className="flex justify-between"><span className="text-slate-600">Process</span><span className="font-medium">{Math.round(result.process_score)}</span></div>
               </div>
               {result.feedback && <p className="mt-3 text-sm text-slate-700 leading-relaxed">{result.feedback}</p>}
+              {result.rubric_json?.degraded && (
+                <p className="mt-2 text-xs text-amber-700">
+                  Scored with the local evaluator because the model was unavailable.
+                </p>
+              )}
+              {renderRubric(result.rubric_json)}
             </div>
           )}
         </aside>
       </div>
+    </div>
+  );
+}
+
+function renderRubric(rubricJson: any) {
+  const rubric = rubricJson?.rubric;
+  if (!rubric || typeof rubric !== "object") return null;
+  const rows = Object.entries(rubric).filter(([, v]) => v && typeof v === "object");
+  if (!rows.length) return null;
+  return (
+    <div className="mt-4 border-t border-violet-200 pt-3">
+      <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Score breakdown</p>
+      <div className="mt-2 space-y-1.5">
+        {rows.map(([key, value]: [string, any]) => (
+          <div key={key} className="flex justify-between gap-3 text-xs">
+            <span className="text-slate-600">{key.replace(/_/g, " ")}</span>
+            <span className="font-medium text-slate-800">{Math.round(Number(value.score) || 0)}</span>
+          </div>
+        ))}
+      </div>
+      {Array.isArray(rubricJson?.areas_for_improvement) && rubricJson.areas_for_improvement.length > 0 && (
+        <div className="mt-3">
+          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Focus next</p>
+          <ul className="mt-1.5 space-y-1">
+            {rubricJson.areas_for_improvement.slice(0, 4).map((item: string, i: number) => (
+              <li key={i} className="text-xs text-slate-600">{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
