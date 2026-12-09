@@ -95,7 +95,10 @@ export function createRandomSession() {
   return api<any>("/api/v1/chat/sessions/random", { method: "POST" });
 }
 export function sendSessionMessage(sessionId: number, content: string) {
-  return api<any>(`/api/v1/chat/sessions/${sessionId}/messages`, { method: "POST", body: JSON.stringify({ content }) });
+  return api<{ user_message: any; assistant_message: any; degraded?: boolean; degraded_reason?: string | null }>(
+    `/api/v1/chat/sessions/${sessionId}/messages`,
+    { method: "POST", body: JSON.stringify({ content }) }
+  );
 }
 export function submitDiagnosis(sessionId: number, diagnosis: string) {
   return api<any>(`/api/v1/chat/sessions/${sessionId}/diagnosis`, { method: "POST", body: JSON.stringify({ diagnosis }) });

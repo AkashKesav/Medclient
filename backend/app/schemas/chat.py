@@ -41,6 +41,9 @@ class ChatTurnResponse(BaseModel):
     assistant_message: MessageOut
     memory_context_used: list[dict[str, Any]] = []
     case_context_used: dict[str, Any] = {}
+    # Set when the patient reply came from the local fallback rather than the model.
+    degraded: bool = False
+    degraded_reason: str | None = None
 
 
 class DiagnosisSubmit(BaseModel):

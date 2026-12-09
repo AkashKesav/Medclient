@@ -8,7 +8,7 @@ from app.models.chat import ChatSession, Message
 from app.models.user import User
 from app.schemas.chat import ChatSessionCreate
 from app.services.case_service import CaseService
-from app.services.llm_service import llm_service
+from app.services.llm_service import llm_service, take_fallback_reason
 from app.services.memory_service import MemoryService
 
 
@@ -59,7 +59,7 @@ class ChatService:
         session: ChatSession,
         user: User,
         content: str,
-    ) -> tuple[Message, Message, list[dict], dict]:
+    ) -> tuple[Message, Message, list[dict], dict, str | None]:
         case = CaseService.get_case(session.case_id) or {"case_id": session.case_id}
         case_context = CaseService.get_case_context_for_prompt(case)
 
@@ -118,6 +118,7 @@ class ChatService:
 
         # 4) LLM call (OpenRouter)
         assistant_text = await llm_service.generate(messages, temperature=0.7, max_tokens=400)
+        fallback_reason = take_fallback_reason()
 
         assistant_msg = Message(session_id=session.id, role="patient", content=assistant_text, turn_index=next_turn + 1)
         db.add(assistant_msg)
@@ -139,4 +140,4 @@ class ChatService:
         safe_case_context = {
             k: v for k, v in case_context.items() if k != "ground_truth_diagnosis"
         }
-        return user_msg, assistant_msg, memory_items, safe_case_context
+        return user_msg, assistant_msg, memory_items, safe_case_context, fallback_reason

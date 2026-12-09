@@ -13,7 +13,7 @@ from app.models.attempt import DiagnosisAttempt
 from app.models.chat import ChatSession, Message
 from app.models.user import User
 from app.services.case_service import CaseService
-from app.services.llm_service import llm_service
+from app.services.llm_service import llm_service, take_fallback_reason
 from app.services.memory_service import MemoryService
 
 logger = logging.getLogger(__name__)
@@ -37,6 +37,69 @@ class EvaluatorResult(BaseModel):
 
 
 class ScoringService:
+    @staticmethod
+    def _deterministic_fallback_result(*, case: dict[str, Any], submitted_diagnosis: str, transcript: list[Any], question_count: int) -> dict[str, Any]:
+        """Fallback when LLM evaluation fails: score deterministically so UX still works."""
+        gt = str(case.get("diagnosis") or "").strip().lower()
+        sub = (submitted_diagnosis or "").strip().lower()
+        gt_tokens = {t for t in ''.join(ch.lower() if ch.isalnum() else ' ' for ch in gt).split() if len(t) > 3}
+        sub_tokens = {t for t in ''.join(ch.lower() if ch.isalnum() else ' ' for ch in sub).split() if len(t) > 3}
+        overlap = len(gt_tokens & sub_tokens)
+        is_correct = bool(gt and sub and (gt == sub or overlap >= max(2, min(4, len(gt_tokens)//2 or 1)) or (gt in sub) or (sub in gt)))
+        diagnosis_score = 90.0 if is_correct else (45.0 if overlap > 0 else 15.0)
+
+        # process score from simple heuristics
+        asked = " ".join((getattr(m,'content','') or '') for m in transcript if getattr(m,'role','') == 'student').lower()
+        ideal = [str(x).lower() for x in (case.get('ideal_questions') or [])]
+        red_flags = [str(x).lower() for x in (case.get('red_flags') or [])]
+        hits = 0
+        for q in ideal[:6]:
+            keys = [w for w in ''.join(ch if ch.isalnum() else ' ' for ch in q).split() if len(w) > 3][:3]
+            if keys and any(k in asked for k in keys):
+                hits += 1
+        red_hit = 0
+        for rf in red_flags[:4]:
+            keys = [w for w in ''.join(ch if ch.isalnum() else ' ' for ch in rf).split() if len(w) > 3][:2]
+            if keys and any(k in asked for k in keys):
+                red_hit += 1
+        coverage = (hits / max(1, min(6, len(ideal) or 1)))
+        red_cov = (red_hit / max(1, min(4, len(red_flags) or 1)))
+        depth_bonus = min(question_count, 8) / 8.0
+        efficiency_penalty = 0.15 if question_count > 18 else 0.0
+        process_score = max(10.0, min(95.0, 25 + coverage*40 + red_cov*20 + depth_bonus*15 - efficiency_penalty*100))
+
+        strengths=[]; improvements=[]
+        if coverage >= 0.5: strengths.append("Covered several key history areas.")
+        else: improvements.append("Ask more core history questions (onset, character, associated symptoms, risk factors).")
+        if red_cov >= 0.25: strengths.append("Asked about some red-flag features.")
+        else: improvements.append("Screen red flags earlier.")
+        if question_count < 3: improvements.append("Gather more history before committing to a diagnosis.")
+        if is_correct: strengths.append("Final diagnosis aligned with the key case findings.")
+        else: improvements.append("Reconsider the differential diagnosis against the key findings.")
+
+        rubric = {
+            "history_taking": {"score": round(25 + coverage*60,1), "max": 100, "comment": "Heuristic fallback score."},
+            "question_quality": {"score": round(30 + depth_bonus*50 - (10 if question_count>18 else 0),1), "max": 100, "comment": "Heuristic fallback score."},
+            "clinical_reasoning": {"score": round(20 + overlap*10 + (30 if is_correct else 0),1), "max": 100, "comment": "Heuristic fallback score."},
+            "communication_empathy": {"score": 65.0, "max": 100, "comment": "Not directly measurable in fallback mode."},
+            "efficiency_focus": {"score": round(max(20, 80 - max(0,question_count-10)*3),1), "max": 100, "comment": "Heuristic fallback score."},
+            "diagnosis_accuracy": {"score": round(diagnosis_score,1), "max": 100, "comment": "Compared against ground-truth diagnosis."},
+        }
+        total = diagnosis_score*0.6 + process_score*0.4
+        feedback = ("Automatic evaluator fallback was used because the model response was unavailable/invalid. " 
+                    + ("Diagnosis appears correct. " if is_correct else "Diagnosis appears incorrect or incomplete. ")
+                    + "Focus on systematic history-taking and red-flag screening.")
+        return {
+            "is_correct": is_correct,
+            "diagnosis_score": round(diagnosis_score,2),
+            "process_score": round(process_score,2),
+            "total_score": round(total,2),
+            "feedback": feedback,
+            "rubric": rubric,
+            "strengths": strengths,
+            "areas_for_improvement": improvements,
+        }
+
     @staticmethod
     def _clamp(score: float) -> float:
         return max(0.0, min(100.0, float(score)))
@@ -150,9 +213,11 @@ STUDENT SUBMITTED DIAGNOSIS:
                 {"role": "system", "content": "You are a strict but fair clinical education evaluator. Output valid JSON only."},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.2,
-            max_tokens=1200,
+            temperature=0.1,
+            max_tokens=1600,
+            response_format={"type": "json_object"},
         )
+        fallback_reason = take_fallback_reason()
 
         parsed: dict[str, Any] | None = None
         try:
@@ -170,42 +235,49 @@ STUDENT SUBMITTED DIAGNOSIS:
                         {"role": "user", "content": repair_prompt},
                     ],
                     temperature=0.0,
-                    max_tokens=1000,
+                    max_tokens=1200,
+                    response_format={"type": "json_object"},
                 )
                 parsed = ScoringService._parse_json_object(repaired)
             except Exception:
-                logger.warning("Failed to parse/repair scoring JSON; using fallback. Raw: %s", raw[:500])
-                parsed = None
-
-        if parsed is None:
-            result_model = EvaluatorResult(
-                is_correct=False,
-                diagnosis_score=0,
-                process_score=0,
-                total_score=0,
-                feedback="Automatic evaluation failed to parse. Please review manually.",
-                rubric={},
-                strengths=[],
-                areas_for_improvement=["Evaluator output was invalid; manual review required."],
-            )
-            raw_for_record = raw
-        else:
-            try:
-                result_model = EvaluatorResult.model_validate(parsed)
-                raw_for_record = None
-            except ValidationError:
-                logger.warning("Evaluator JSON failed schema validation; using fallback.")
-                result_model = EvaluatorResult(
-                    is_correct=bool(parsed.get("is_correct", False)),
-                    diagnosis_score=ScoringService._clamp(float(parsed.get("diagnosis_score", 0) or 0)),
-                    process_score=ScoringService._clamp(float(parsed.get("process_score", 0) or 0)),
-                    total_score=0,
-                    feedback=str(parsed.get("feedback") or "Automatic evaluation failed schema validation. Please review manually."),
-                    rubric=parsed.get("rubric") if isinstance(parsed.get("rubric"), dict) else {},
-                    strengths=parsed.get("strengths") if isinstance(parsed.get("strengths"), list) else [],
-                    areas_for_improvement=parsed.get("areas_for_improvement") if isinstance(parsed.get("areas_for_improvement"), list) else [],
+                logger.warning("Failed to parse/repair scoring JSON; using deterministic fallback. Raw: %s", raw[:500])
+                parsed = ScoringService._deterministic_fallback_result(
+                    case=case,
+                    submitted_diagnosis=submitted_diagnosis,
+                    transcript=transcript,
+                    question_count=question_count,
                 )
-                raw_for_record = raw
+
+        raw_for_record = raw
+        if parsed is None:
+            parsed = ScoringService._deterministic_fallback_result(
+                case=case,
+                submitted_diagnosis=submitted_diagnosis,
+                transcript=transcript,
+                question_count=question_count,
+            )
+
+        # If the LLM service returned its generic fallback JSON, replace with deterministic case-aware scoring.
+        fb = str((parsed or {}).get("feedback") or "")
+        if isinstance(parsed, dict) and ("Automatic evaluation fallback" in fb or "Mock evaluation (no OPENROUTER_API_KEY configured)" in fb):
+            parsed = ScoringService._deterministic_fallback_result(
+                case=case,
+                submitted_diagnosis=submitted_diagnosis,
+                transcript=transcript,
+                question_count=question_count,
+            )
+
+        try:
+            result_model = EvaluatorResult.model_validate(parsed)
+        except ValidationError:
+            logger.warning("Evaluator JSON failed schema validation; using deterministic fallback.")
+            parsed2 = ScoringService._deterministic_fallback_result(
+                case=case,
+                submitted_diagnosis=submitted_diagnosis,
+                transcript=transcript,
+                question_count=question_count,
+            )
+            result_model = EvaluatorResult.model_validate(parsed2)
 
         diagnosis_score = ScoringService._clamp(result_model.diagnosis_score)
         process_score = ScoringService._clamp(result_model.process_score)
@@ -228,6 +300,8 @@ STUDENT SUBMITTED DIAGNOSIS:
                 "process": settings.score_process_weight,
             },
             "ground_truth_diagnosis": case_context.get("ground_truth_diagnosis"),
+            # True when the model output was unusable and scores came from local heuristics.
+            "degraded": fallback_reason is not None or "Automatic evaluator fallback" in feedback,
         }
         if raw_for_record:
             rubric_payload["raw_evaluator_output"] = raw_for_record[:4000]

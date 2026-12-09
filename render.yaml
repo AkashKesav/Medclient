@@ -30,7 +30,7 @@
       - key: OPENROUTER_API_KEY
         sync: false
       - key: OPENROUTER_MODEL
-        value: nvidia/nemotron-3-super-120b-a12b:free
+        value: nvidia/nemotron-3.5-super-vl:free
       - key: OPENROUTER_TIMEOUT_SECONDS
         value: "90"
       - key: EMBEDDING_PROVIDER

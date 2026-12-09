@@ -10,6 +10,17 @@ from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+# Set whenever the most recent generate() call had to fall back. Services read this
+# to tell the client the output is degraded rather than a real model response.
+_last_fallback_reason: str | None = None
+
+
+def take_fallback_reason() -> str | None:
+    """Return and clear the fallback reason for the most recent generate() call."""
+    global _last_fallback_reason
+    reason, _last_fallback_reason = _last_fallback_reason, None
+    return reason
+
 
 class LLMService:
     def __init__(self) -> None:
@@ -32,8 +43,11 @@ class LLMService:
         Falls back to a deterministic local response when no API key is configured,
         so the boilerplate can be exercised locally without external credentials.
         """
+        global _last_fallback_reason
+        _last_fallback_reason = None
         if not self.is_configured:
-            return self._fallback_response(messages)
+            _last_fallback_reason = "unconfigured"
+            return self._fallback_response(messages, reason="unconfigured")
 
         headers = {
             "Authorization": f"Bearer {self.settings.openrouter_api_key}",
@@ -61,11 +75,15 @@ class LLMService:
             if content:
                 return content
             # Some reasoning models may consume tokens for reasoning and return empty content.
-            # Retry once with higher max_tokens and a plain-text nudge.
+            # Retry once with higher max_tokens and an explicit format nudge.
             retry_payload = dict(payload)
-            retry_payload["max_tokens"] = max(max_tokens, 1200)
+            retry_payload["max_tokens"] = max(max_tokens, 1600)
             retry_messages = list(messages)
-            retry_messages.append({"role": "user", "content": "Respond with the final answer only."})
+            wants_json = bool(response_format) or any("json" in (m.get("content") or "").lower() for m in messages)
+            retry_messages.append({
+                "role": "user",
+                "content": "Return the final answer now as valid JSON only." if wants_json else "Respond with the final answer only."
+            })
             retry_payload["messages"] = retry_messages
             async with httpx.AsyncClient(timeout=self.settings.openrouter_timeout_seconds) as client:
                 resp = await client.post(url, headers=headers, json=retry_payload)
@@ -74,10 +92,22 @@ class LLMService:
             content = self._extract_content(data)
             if content:
                 return content
+            # If provider ignores response_format, retry without it.
+            if response_format and "response_format" in retry_payload:
+                retry_payload.pop("response_format", None)
+                async with httpx.AsyncClient(timeout=self.settings.openrouter_timeout_seconds) as client:
+                    resp = await client.post(url, headers=headers, json=retry_payload)
+                    resp.raise_for_status()
+                    data = resp.json()
+                content = self._extract_content(data)
+                if content:
+                    return content
             logger.warning("OpenRouter returned empty content; using local fallback.")
+            _last_fallback_reason = "empty_content"
             return self._fallback_response(messages, reason="empty_content")
         except Exception as exc:  # noqa: BLE001
-            logger.warning("OpenRouter call failed, using mock fallback: %s", exc)
+            logger.warning("OpenRouter call failed, using local fallback: %s", exc)
+            _last_fallback_reason = "provider_error"
             return self._fallback_response(messages, reason="provider_error")
 
     def _extract_content(self, data: dict[str, Any]) -> str:
@@ -112,17 +142,13 @@ class LLMService:
 
     def _fallback_response(self, messages: list[dict[str, str]], *, reason: str = "unconfigured") -> str:
         """Safe local fallback. Keeps the end-to-end flow working without an API key or on provider failure."""
-        last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         joined = " ".join(m.get("content", "") for m in messages).lower()
         if reason == "empty_content":
             feedback = "Automatic evaluation fallback: model returned empty/unparseable content. Please retry or use a different model."
-            patient_note = "(Fallback response: model returned empty content. Please retry.)"
         elif reason == "provider_error":
             feedback = "Automatic evaluation fallback: LLM provider call failed. Please retry."
-            patient_note = "(Fallback response: LLM provider call failed. Please retry.)"
         else:
             feedback = "Mock evaluation (no OPENROUTER_API_KEY configured). Provide an API key for real LLM-based dynamic scoring."
-            patient_note = "(Mock patient response - configure OPENROUTER_API_KEY for real simulation.)"
 
         # If evaluator expects JSON, return a minimal structured rubric.
         if "return json" in joined and "rubric" in joined:
@@ -144,11 +170,9 @@ class LLMService:
                     "areas_for_improvement": ["Retry evaluation with a stable model/output format."],
                 }
             )
-        return (
-            "I can share more about my symptoms if you ask. "
-            f"{patient_note} "
-            f"You said: {last_user[:200]}"
-        )
+        # Never echo the prompt here: it contains the case context and ground-truth diagnosis.
+        logger.warning("Patient simulation fallback used (reason=%s); returning neutral in-role reply.", reason)
+        return "I'm sorry, I'm a bit overwhelmed right now. Could you ask me that again a little more simply?"
 
 
 llm_service = LLMService()

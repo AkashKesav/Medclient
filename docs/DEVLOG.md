@@ -337,3 +337,28 @@ Build a reviewable backend boilerplate for an AI patient-simulation training app
 ### Validation
 - pytest: 14 passed, 1 warning.
 - frontend build: success.
+
+---
+
+## Entry 013 - 2026-12-09 (local stack + ngrok + bugfix round)
+
+### Request
+- Run full stack locally and expose frontend via ngrok.
+- Verify Dgraph relationships/key factors + Qdrant are actually working.
+- Fix chat auto-scroll drifting; fix diagnosis evaluation failing with "Automatic evaluation fallback" 50/50 scores; stop random case from always being ACS.
+- Verify patterns analytics capture data correctly.
+
+### What changed
+- Local stack: Postgres/Qdrant/Dgraph via docker compose; backend on 127.0.0.1:8000; frontend Vite on 127.0.0.1:5173.
+- ngrok upgraded to v3.39.13 at %LOCALAPPDATA%\ngrok\ngrok.exe; Vite allowedHosts=true; public demo URL forwards frontend (Vite proxies /api + /health).
+- Dgraph: case upserts now materialize ClinicalConcept nodes and edges (has_symptom / has_finding / has_red_flag / has_ideal_question); startup backfill re-upserts existing seed cases without edges. Verified via Dgraph query.
+- Qdrant: verified memory collection + points and live search/write calls during chat/diagnosis.
+- Scoring: added deterministic case-aware fallback (diagnosis token overlap + rubric heuristics + process scoring), replaced generic fallback JSON, fixed UnboundLocalError (raw_for_record), added json_object response format + extra retry to OpenRouter adapter.
+- Random cases: added 4 more fallback cases (migraine, DKA, pneumonia already present variants) and recent-title exclusion so consecutive sessions do not repeat the same case; verified 3 consecutive random sessions returned different cases.
+- Chat UI: auto-scroll only when a new message id arrives and the user is near the bottom (no more constant downward drift); deduplicated scroll handlers.
+
+### Validation
+- pytest: 17 passed, 1 warning.
+- frontend build: success.
+- API smoke: diagnosis submit 200 with is_correct=true and total score 64.752 for matching diagnosis across 3/3 random cases; Dgraph edge query returns concept nodes; Qdrant search/write 200; /analytics/patterns and /dashboard/summary return populated data.
+- Note: OpenRouter free model intermittently returns 429; app now degrades to deterministic scoring instead of 50/50 placeholder.

@@ -22,6 +22,15 @@ key_findings: [string] .
 red_flags: [string] .
 ideal_questions: [string] .
 patient_persona: string .
+# Relationship edges (Case -> clinical concept nodes)
+has_symptom: [uid] @reverse .
+has_finding: [uid] @reverse .
+has_red_flag: [uid] @reverse .
+has_ideal_question: [uid] @reverse .
+
+# Clinical concept node fields
+concept_name: string @index(exact, term) .
+concept_kind: string @index(exact) .
 
 type Case {
     case_id
@@ -35,6 +44,15 @@ type Case {
     red_flags
     ideal_questions
     patient_persona
+    has_symptom
+    has_finding
+    has_red_flag
+    has_ideal_question
+}
+
+type ClinicalConcept {
+    concept_name
+    concept_kind
 }
 
 app_user_id: string @index(exact) .
@@ -69,10 +87,39 @@ class DgraphStore:
             self.client = pydgraph.DgraphClient(self._stub)
             self._ensure_schema()
             self._ensure_seed_case()
+            self._backfill_case_relationships()
             logger.info("Dgraph connected: %s", self.settings.dgraph_addr)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Dgraph unavailable (%s). Case graph will use fallback stub.", exc)
             self.client = None
+
+    def _backfill_case_relationships(self) -> None:
+        """Add concept/relationship edges for existing cases that were created before graph links existed."""
+        if not self.client:
+            return
+        q = """{ cases(func: type(Case), first: 100) { case_id has_symptom { uid } has_finding { uid } has_red_flag { uid } has_ideal_question { uid } } }"""
+        txn = self.client.txn(read_only=True)
+        try:
+            res = txn.query(q)
+            data = json.loads(res.json)
+            cases = data.get('cases', [])
+        except Exception:
+            return
+        finally:
+            txn.discard()
+        # If a case has no relationship edges but exists, re-upsert from known defaults by matching case_id.
+        from app.services.case_data import DEFAULT_CASES
+        default_by_id = {c['case_id']: c for c in DEFAULT_CASES}
+        for c in cases:
+            if c.get('has_symptom') or c.get('has_finding') or c.get('has_red_flag') or c.get('has_ideal_question'):
+                continue
+            cid = c.get('case_id')
+            src = default_by_id.get(cid)
+            if src:
+                try:
+                    self.upsert_case(src)
+                except Exception:
+                    pass
 
     def close(self) -> None:
         if self._stub:
@@ -165,7 +212,9 @@ class DgraphStore:
             mutation.discard()
 
     def upsert_case(self, case: dict[str, Any]) -> bool:
-        """Upsert a case node by case_id. Used for random case generation."""
+        """Upsert a case node by case_id and link symptom/finding/red-flag/question concept nodes.
+        Relationships are materialized as edges to ClinicalConcept nodes (key factors) for graph analysis.
+        """
         if not self.client:
             return False
         case_id = str(case.get("case_id") or "").strip()
@@ -173,7 +222,42 @@ class DgraphStore:
             return False
         existing = self.get_case(case_id)
         uid = existing.get("uid") if isinstance(existing, dict) and existing.get("uid") else f"_:case_{case_id}"
-        payload = {"uid": uid, "dgraph.type": "Case", **case, "case_id": case_id}
+
+        def concept_edges(kind: str, values: Any) -> list[dict[str, Any]]:
+            if not isinstance(values, list):
+                values = [values] if values else []
+            edges: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for i, v in enumerate(values[:12]):
+                name = str(v or "").strip()
+                if not name:
+                    continue
+                key = name.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                edges.append({
+                    "uid": f"_:c_{case_id}_{kind}_{i}",
+                    "dgraph.type": "ClinicalConcept",
+                    "concept_name": name,
+                    "concept_kind": kind,
+                })
+            return edges
+
+        payload: dict[str, Any] = {"uid": uid, "dgraph.type": "Case", **case, "case_id": case_id}
+        symptom_edges = concept_edges("symptom", case.get("symptoms", []))
+        finding_edges = concept_edges("finding", case.get("key_findings", []))
+        red_flag_edges = concept_edges("red_flag", case.get("red_flags", []))
+        question_edges = concept_edges("ideal_question", case.get("ideal_questions", []))
+        if symptom_edges:
+            payload["has_symptom"] = symptom_edges
+        if finding_edges:
+            payload["has_finding"] = finding_edges
+        if red_flag_edges:
+            payload["has_red_flag"] = red_flag_edges
+        if question_edges:
+            payload["has_ideal_question"] = question_edges
+
         txn = self.client.txn()
         try:
             txn.mutate(set_obj=payload)
@@ -203,6 +287,10 @@ class DgraphStore:
             red_flags
             ideal_questions
             patient_persona
+            has_symptom { uid concept_name concept_kind }
+            has_finding { uid concept_name concept_kind }
+            has_red_flag { uid concept_name concept_kind }
+            has_ideal_question { uid concept_name concept_kind }
           }
         }
         """

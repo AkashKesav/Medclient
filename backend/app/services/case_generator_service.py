@@ -17,11 +17,11 @@ DIFFICULTIES = ["beginner", "intermediate"]
 
 class CaseGeneratorService:
     @staticmethod
-    async def generate_random_case() -> dict[str, Any]:
+    async def generate_random_case(*, exclude_titles: set[str] | None = None) -> dict[str, Any]:
         """Generate a case on the spot (LLM first, deterministic random fallback)."""
-        case = await CaseGeneratorService._generate_with_llm()
+        case = await CaseGeneratorService._generate_with_llm(exclude_titles=exclude_titles)
         if not case:
-            case = CaseGeneratorService._generate_fallback()
+            case = CaseGeneratorService._generate_fallback(exclude_titles=exclude_titles)
         case.setdefault("case_id", f"case-rand-{uuid.uuid4().hex[:10]}")
         # Persist best-effort so chat can fetch by case_id later.
         CaseService.cache_case(case)
@@ -32,9 +32,10 @@ class CaseGeneratorService:
         return case
 
     @staticmethod
-    async def _generate_with_llm() -> dict[str, Any] | None:
+    async def _generate_with_llm(*, exclude_titles: set[str] | None = None) -> dict[str, Any] | None:
         specialty = random.choice(SPECIALTIES)
         difficulty = random.choice(DIFFICULTIES)
+        exclude_titles = {t.lower().strip() for t in (exclude_titles or set())}
         prompt = f"""
 Generate ONE realistic medical training case as strict JSON only.
 No markdown. No diagnosis leakage in description. Keep it safe and educational.
@@ -84,16 +85,19 @@ Return JSON with this structure (example field names only):
             return None
 
     @staticmethod
-    def _generate_fallback() -> dict[str, Any]:
-        base = random.choice(DEFAULT_CASES).copy()
+    def _generate_fallback(exclude_titles: set[str] | None = None) -> dict[str, Any]:
+        exclude_titles = {t.lower().strip() for t in (exclude_titles or set())}
+        pool = [c for c in DEFAULT_CASES if c.get("title","").lower().strip() not in exclude_titles] or list(DEFAULT_CASES)
+        base = random.choice(pool).copy()
         age = random.choice([19, 24, 33, 42, 52, 61, 68])
         sex = random.choice(["woman", "man", "person"])
-        onset = random.choice(["this morning", "two hours ago", "last night", "over the past day"])
+        onset = random.choice(["this morning", "two hours ago", "last night", "over the past day", "for the past 2 days"])
         trigger = random.choice(["after mild exertion", "after a meal", "at rest", "after a recent cold", "without a clear trigger"])
+        # Keep the base title stable: recent-case exclusion compares titles, so varying it
+        # here would defeat deduplication and repeat the same diagnosis back-to-back.
         case = {
             **base,
             "case_id": f"case-rand-{uuid.uuid4().hex[:10]}",
-            "title": f"{base['title']} (randomized)",
             "description": f"A {age}-year-old {sex} presents {onset} {trigger}. Student must take history and propose a diagnosis.",
         }
         # small random symptom shuffle to make it feel "on the spot"

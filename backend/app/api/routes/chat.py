@@ -43,7 +43,30 @@ async def create_random_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    case = await CaseGeneratorService.generate_random_case()
+    # Avoid repeating the same case back-to-back for this user.
+    recent_case_ids = {
+        row[0]
+        for row in db.execute(
+            select(ChatSession.case_id)
+            .where(ChatSession.user_id == current_user.id)
+            .order_by(ChatSession.created_at.desc(), ChatSession.id.desc())
+            .limit(5)
+        ).all()
+    }
+    recent_titles = {
+        str(c.get("title"))
+        for c in (CaseService.get_case(cid) for cid in recent_case_ids)
+        if c and c.get("title")
+    }
+
+    case = None
+    for _ in range(4):
+        candidate = await CaseGeneratorService.generate_random_case(exclude_titles=recent_titles)
+        cand_title = str(candidate.get('title','')).strip()
+        if cand_title not in recent_titles:
+            case = candidate
+            break
+        case = candidate
     session = ChatService.create_session_for_case(db, current_user, case)
     session.messages = ChatService.list_messages(db, session.id)  # type: ignore[attr-defined]
     return RandomSessionResponse(
@@ -112,7 +135,7 @@ async def send_message(
     if session.status != "active":
         raise HTTPException(status_code=400, detail="Session is not active")
 
-    user_msg, assistant_msg, memory_items, case_context = await ChatService.handle_student_message(
+    user_msg, assistant_msg, memory_items, case_context, fallback_reason = await ChatService.handle_student_message(
         db, session=session, user=current_user, content=payload.content
     )
     return ChatTurnResponse(
@@ -121,6 +144,8 @@ async def send_message(
         assistant_message=assistant_msg,
         memory_context_used=memory_items,
         case_context_used=case_context,
+        degraded=fallback_reason is not None,
+        degraded_reason=fallback_reason,
     )
 
 

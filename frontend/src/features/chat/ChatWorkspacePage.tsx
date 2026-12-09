@@ -24,7 +24,6 @@ export default function ChatWorkspacePage() {
   const [sendFxKey, setSendFxKey] = useState(0);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
-
   useEffect(() => {
     (async () => {
       try {
@@ -42,9 +41,25 @@ export default function ChatWorkspacePage() {
     })();
   }, [sid, push]);
 
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const nearBottomRef = useRef(true);
+
+  function onChatScroll() {
+    const el = scrollRef.current;
+    if (!el) return;
+    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+    nearBottomRef.current = remaining < 120;
+  }
+
+  const lastMsgIdRef = useRef<number | null>(null);
   useEffect(() => {
+    const lastId = messages.length ? messages[messages.length - 1].id : null;
+    const isNewMessage = lastId !== null && lastId !== lastMsgIdRef.current;
+    lastMsgIdRef.current = lastId;
+    if (!isNewMessage) return;
+    if (!nearBottomRef.current) return;
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, sending]);
+  }, [messages]);
 
   useEffect(() => {
     if (!showEntry) return;
@@ -71,6 +86,14 @@ export default function ChatWorkspacePage() {
       const um = res.user_message;
       const am = res.assistant_message;
       setMessages((prev) => [...prev, um, am]);
+      if (res.degraded) {
+        push(
+          res.degraded_reason === "provider_error"
+            ? "The AI patient is temporarily unavailable (model provider error). Your messages are saved; try again shortly."
+            : "The AI patient is running in a limited mode right now.",
+          "error"
+        );
+      }
     } catch (e: any) {
       push(e?.detail || "Failed to send message.", "error");
       setInput(content);
@@ -87,7 +110,11 @@ export default function ChatWorkspacePage() {
       const res = await submitDiagnosis(sid, diagnosis.trim());
       setResult(res);
       setSession((s: any) => ({ ...s, status: "submitted" }));
-      push("Diagnosis submitted and scored.", "success");
+      if (res?.rubric_json?.degraded) {
+        push("Scored with the local evaluator because the model was unavailable. " + (res.feedback || ""), "error");
+      } else {
+        push("Diagnosis submitted and scored.", "success");
+      }
     } catch (e: any) {
       push(e?.detail || "Could not submit diagnosis.", "error");
     } finally {
@@ -144,7 +171,7 @@ export default function ChatWorkspacePage() {
           {/* send animation */}
           {sendFxKey > 0 && <div key={sendFxKey} className="send-pulse z-10" />}
 
-          <div className="flex-1 overflow-auto p-6 space-y-4">
+          <div ref={scrollRef} onScroll={onChatScroll} className="flex-1 overflow-auto p-6 space-y-4">
             {messages.length === 0 && !sending && (
               <div className="rounded-2xl border border-dashed border-slate-300 bg-white/70 p-6 text-sm text-slate-500">
                 The consultation room is ready. Start by asking the patient what brought them in.

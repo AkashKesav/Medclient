@@ -114,7 +114,7 @@ def test_chat_message_and_diagnosis_endpoints(monkeypatch):
     assistant_msg = make_message(102, role="patient", content="It started this morning.", turn_index=2)
 
     async def fake_handle(db, *, session, user, content):
-        return user_msg, assistant_msg, [{"payload": {"kind": "attempt_outcome", "text": "prior"}}], {"case_id": session.case_id}
+        return user_msg, assistant_msg, [{"payload": {"kind": "attempt_outcome", "text": "prior"}}], {"case_id": session.case_id}, None
 
     monkeypatch.setattr("app.api.routes.chat.ChatService.handle_student_message", fake_handle)
 
