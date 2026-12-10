@@ -33,28 +33,73 @@ def test_proficient_learner_gets_fuller_guidance():
     assert "fuller answers" in text
 
 
-def test_profile_includes_weak_areas_and_recurring_feedback():
+def test_profile_includes_weak_areas_and_not_free_text_feedback():
+    """The patient prompt gets structured signals only.
+
+    recurring_improvements is evaluator free text and routinely names the diagnosis
+    (e.g. "Consider type 1 diabetes mellitus..."), so it must never reach the
+    simulated patient, which could echo it back as a hint.
+    """
     profile = {
         "attempts": 4, "level": "developing", "avg_total": 55.0,
         "weak_areas": [("efficiency focus", 42.0), ("history taking", 48.5)],
         "strengths": [("communication empathy", 88.0)],
-        "recurring_improvements": [("Screen red flags early", 3)],
+        "recurring_improvements": [("Consider type 1 diabetes mellitus in a young adult", 3)],
     }
     text = MemoryService.build_learner_profile_text(profile)
     assert "efficiency focus (42.0)" in text
     assert "communication empathy (88.0)" in text
-    assert "Screen red flags early (x3)" in text
+    assert "diabetes" not in text.lower()
+    assert "Consider type 1" not in text
 
 
 def test_level_thresholds_come_from_avg_total():
     import asyncio
     from unittest.mock import patch
 
-    async def payloads(score):
+    def payloads(_db, _sid, score=None):
         return [_attempt(score, {"history_taking": {"score": 60, "max": 100}})]
 
     for score, expected in ((30, "struggling"), (55, "developing"), (85, "proficient")):
-        with patch.object(MemoryService, "_all_memory_payloads", lambda _sid, s=score: payloads(s)):
-            prof = asyncio.run(MemoryService.build_learner_profile(1))
+        with patch.object(
+            MemoryService, "_attempt_payloads_from_db", lambda _db, _sid, s=score: payloads(None, None, s)
+        ):
+            prof = asyncio.run(MemoryService.build_learner_profile(1, db=object()))
         assert prof["level"] == expected, (score, prof["level"])
         assert prof["attempts"] == 1
+
+
+def test_profile_without_db_is_empty():
+    """The profile now aggregates Postgres; without a session there is nothing to read."""
+    import asyncio
+
+    prof = asyncio.run(MemoryService.build_learner_profile(1))
+    assert prof["attempts"] == 0
+    assert prof["level"] == "unknown"
+
+
+def test_profile_excludes_heuristic_attempts():
+    import asyncio
+    from unittest.mock import patch
+
+    def payloads(_db, _sid):
+        return [
+            _attempt(80, {"history_taking": {"score": 80, "max": 100}}),
+            {
+                "kind": "attempt_outcome",
+                "score": 10,
+                "rubric": {
+                    "rubric": {"history_taking": {"score": 10, "max": 100}},
+                    "areas_for_improvement": [],
+                    "strengths": [],
+                    "score_source": "deterministic_fallback",
+                    "degraded": True,
+                },
+            },
+        ]
+
+    with patch.object(MemoryService, "_attempt_payloads_from_db", payloads):
+        prof = asyncio.run(MemoryService.build_learner_profile(1, db=object()))
+    assert prof["attempts"] == 2
+    assert prof["avg_total"] == 80.0
+    assert prof["level"] == "proficient"

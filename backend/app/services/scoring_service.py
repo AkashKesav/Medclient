@@ -349,11 +349,14 @@ class ScoringService:
                 speaker = "System"
             transcript.append(f"{speaker}: {m.content}")
 
-        # Retrieve learner memory for evaluation context (GraphRAG/memory insight)
-        memory_items = await MemoryService.retrieve_student_memory(
+        # Retrieve learner memory for evaluation context, verified against the concept graph
+        # so a memory from an unrelated case cannot sway the grade.
+        memory_items = await MemoryService.retrieve_verified_memory(
             student_id=user.id,
+            case_id=session.case_id,
             query=f"diagnosis attempt {submitted_diagnosis} case {case.get('title','')}",
             limit=settings.memory_top_k,
+            session_id=session.id,
         )
         memory_summary = MemoryService.build_memory_context_summary(memory_items)
 
@@ -580,6 +583,7 @@ STUDENT SUBMITTED DIAGNOSIS:
             ),
             score=total_score,
             tags=["diagnosis_attempt", "correct" if is_correct else "incorrect"],
+            dedupe_key=f"attempt:{attempt.id}",
             extra_payload={
                 "is_correct": is_correct,
                 "diagnosis_score": diagnosis_score,

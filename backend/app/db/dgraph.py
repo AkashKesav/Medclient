@@ -29,6 +29,10 @@ has_red_flag: [uid] @reverse .
 has_ideal_question: [uid] @reverse .
 
 # Clinical concept node fields
+# concept_key is the canonical identity of a concept ("symptom:shortness of breath").
+# Without it every upsert created a fresh blank node, so the same symptom existed once
+# per case and the reverse edges could never be traversed to find related cases.
+concept_key: string @index(exact) @upsert .
 concept_name: string @index(exact, term) .
 concept_kind: string @index(exact) .
 
@@ -51,6 +55,7 @@ type Case {
 }
 
 type ClinicalConcept {
+    concept_key
     concept_name
     concept_kind
 }
@@ -211,9 +216,54 @@ class DgraphStore:
         finally:
             mutation.discard()
 
+    @staticmethod
+    def _concept_key(kind: str, name: str) -> str:
+        return f"{kind}:{(name or '').strip().lower()}"
+
+    def _resolve_concept_uids(self, keys: list[str]) -> dict[str, str]:
+        """Return existing ClinicalConcept uids keyed by concept_key.
+
+        Concepts are canonical: one node per (kind, normalised name) shared by every case
+        that mentions it. That shared node is what makes `related_cases` traversable.
+        """
+        if not self.client:
+            return {}
+        wanted = [k for k in dict.fromkeys(keys) if k]
+        if not wanted:
+            return {}
+        variables = {f"$k{i}": k for i, k in enumerate(wanted)}
+        var_decls = ", ".join(f"$k{i}: string" for i in range(len(wanted)))
+        filters = " OR ".join(f"eq(concept_key, $k{i})" for i in range(len(wanted)))
+        query = f"""
+        query GetConcepts({var_decls}) {{
+          concepts(func: has(concept_key), first: {len(wanted) * 2}) @filter({filters}) {{
+            uid
+            concept_key
+          }}
+        }}
+        """
+        txn = self.client.txn(read_only=True)
+        try:
+            res = txn.query(query, variables=variables)
+            data = json.loads(res.json)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Dgraph concept lookup failed; concepts will be re-created: %s", exc)
+            return {}
+        finally:
+            txn.discard()
+        resolved: dict[str, str] = {}
+        for node in data.get("concepts", []) or []:
+            key = node.get("concept_key")
+            uid = node.get("uid")
+            if key and uid:
+                resolved[str(key)] = str(uid)
+        return resolved
+
     def upsert_case(self, case: dict[str, Any]) -> bool:
-        """Upsert a case node by case_id and link symptom/finding/red-flag/question concept nodes.
-        Relationships are materialized as edges to ClinicalConcept nodes (key factors) for graph analysis.
+        """Upsert a case node by case_id and link it to canonical concept nodes.
+
+        Concepts are resolved by `concept_key` so repeated upserts reuse the same node
+        instead of orphaning a fresh blank node each time.
         """
         if not self.client:
             return False
@@ -223,40 +273,61 @@ class DgraphStore:
         existing = self.get_case(case_id)
         uid = existing.get("uid") if isinstance(existing, dict) and existing.get("uid") else f"_:case_{case_id}"
 
-        def concept_edges(kind: str, values: Any) -> list[dict[str, Any]]:
-            if not isinstance(values, list):
-                values = [values] if values else []
-            edges: list[dict[str, Any]] = []
+        groups: dict[str, list[tuple[str, str]]] = {}
+        for kind, field in (
+            ("symptom", "symptoms"),
+            ("finding", "key_findings"),
+            ("red_flag", "red_flags"),
+            ("ideal_question", "ideal_questions"),
+        ):
+            raw = case.get(field, [])
+            if not isinstance(raw, list):
+                raw = [raw] if raw else []
+            entries: list[tuple[str, str]] = []
             seen: set[str] = set()
-            for i, v in enumerate(values[:12]):
+            for v in raw[:12]:
                 name = str(v or "").strip()
                 if not name:
                     continue
-                key = name.lower()
+                key = self._concept_key(kind, name)
                 if key in seen:
                     continue
                 seen.add(key)
-                edges.append({
-                    "uid": f"_:c_{case_id}_{kind}_{i}",
-                    "dgraph.type": "ClinicalConcept",
-                    "concept_name": name,
-                    "concept_kind": kind,
-                })
+                entries.append((key, name))
+            groups[kind] = entries
+
+        all_keys = [key for entries in groups.values() for key, _ in entries]
+        resolved = self._resolve_concept_uids(all_keys)
+
+        def concept_edges(kind: str, entries: list[tuple[str, str]]) -> list[dict[str, Any]]:
+            edges: list[dict[str, Any]] = []
+            for key, name in entries:
+                node: dict[str, Any] = {
+                    "uid": resolved.get(key) or f"_:c_{key.replace(':', '_')}",
+                }
+                if key not in resolved:
+                    node.update(
+                        {
+                            "dgraph.type": "ClinicalConcept",
+                            "concept_key": key,
+                            "concept_name": name,
+                            "concept_kind": kind,
+                        }
+                    )
+                edges.append(node)
             return edges
 
         payload: dict[str, Any] = {"uid": uid, "dgraph.type": "Case", **case, "case_id": case_id}
-        symptom_edges = concept_edges("symptom", case.get("symptoms", []))
-        finding_edges = concept_edges("finding", case.get("key_findings", []))
-        red_flag_edges = concept_edges("red_flag", case.get("red_flags", []))
-        question_edges = concept_edges("ideal_question", case.get("ideal_questions", []))
-        if symptom_edges:
-            payload["has_symptom"] = symptom_edges
-        if finding_edges:
-            payload["has_finding"] = finding_edges
-        if red_flag_edges:
-            payload["has_red_flag"] = red_flag_edges
-        if question_edges:
-            payload["has_ideal_question"] = question_edges
+        edge_fields = {
+            "symptom": "has_symptom",
+            "finding": "has_finding",
+            "red_flag": "has_red_flag",
+            "ideal_question": "has_ideal_question",
+        }
+        for kind, field in edge_fields.items():
+            edges = concept_edges(kind, groups[kind])
+            if edges:
+                payload[field] = edges
 
         txn = self.client.txn()
         try:
@@ -344,8 +415,70 @@ class DgraphStore:
             data = json.loads(res.json)
             cases = data.get("case", [])
             return cases[0] if cases else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Dgraph case fetch failed for %s: %s", case_id, exc)
+            return None
         finally:
             txn.discard()
+
+    def related_cases(self, concept_uids: list[str], exclude_case_id: str | None = None) -> dict[str, dict[str, Any]]:
+        """Find cases sharing clinical concepts with the given concept uids.
+
+        This is the graph half of graph-verified recall: Qdrant proposes past memories by
+        embedding similarity, and this decides which of those cases are actually clinically
+        connected. Returns {case_id: {"shared": <overlap count>, "title": str}}.
+        """
+        if not self.client:
+            return {}
+        uids = [str(u).strip() for u in concept_uids if str(u or "").strip()]
+        if not uids:
+            return {}
+        uid_list = ", ".join(f'"{u}"' for u in dict.fromkeys(uids))
+        query = f"""
+        {{
+          shared(func: uid({uid_list})) {{
+            ~has_symptom {{ case_id title }}
+            ~has_finding {{ case_id title }}
+            ~has_red_flag {{ case_id title }}
+            ~has_ideal_question {{ case_id title }}
+          }}
+        }}
+        """
+        txn = self.client.txn(read_only=True)
+        try:
+            res = txn.query(query)
+            data = json.loads(res.json)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Dgraph related-cases query failed: %s", exc)
+            return {}
+        finally:
+            txn.discard()
+
+        counts: dict[str, int] = {}
+        titles: dict[str, str] = {}
+        for node in data.get("shared", []) or []:
+            for edge in ("~has_symptom", "~has_finding", "~has_red_flag", "~has_ideal_question"):
+                for case in node.get(edge, []) or []:
+                    cid = str(case.get("case_id") or "").strip()
+                    if not cid or cid == exclude_case_id:
+                        continue
+                    counts[cid] = counts.get(cid, 0) + 1
+                    if case.get("title"):
+                        titles.setdefault(cid, str(case["title"]))
+        return {cid: {"shared": n, "title": titles.get(cid, "")} for cid, n in counts.items()}
+
+    def case_concept_uids(self, case_id: str) -> list[str]:
+        """Concept node uids attached to a case, used to seed related_cases()."""
+        case = self.get_case(case_id)
+        if not case:
+            return []
+        uids: list[str] = []
+        for edge in ("has_symptom", "has_finding", "has_red_flag", "has_ideal_question"):
+            for node in case.get(edge) or []:
+                uid = str(node.get("uid") or "").strip()
+                if uid:
+                    uids.append(uid)
+        return list(dict.fromkeys(uids))
 
     def list_cases(self) -> list[dict[str, Any]]:
         if not self.client:
@@ -367,6 +500,48 @@ class DgraphStore:
             res = txn.query(query)
             data = json.loads(res.json)
             return data.get("cases", [])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Dgraph case listing failed: %s", exc)
+            return []
+        finally:
+            txn.discard()
+
+    def count_concepts(self) -> int:
+        """Number of ClinicalConcept nodes; used to prove dedup is idempotent."""
+        if not self.client:
+            return 0
+        txn = self.client.txn(read_only=True)
+        try:
+            res = txn.query("{ c(func: type(ClinicalConcept)) { uid } }")
+            return len(json.loads(res.json).get("c", []) or [])
+        except Exception:  # noqa: BLE001
+            return 0
+        finally:
+            txn.discard()
+
+    def delete_all_concepts(self) -> bool:
+        """Delete every ClinicalConcept node (used by the one-time rebuild)."""
+        if not self.client:
+            return False
+        txn = self.client.txn(read_only=True)
+        try:
+            res = txn.query("{ c(func: type(ClinicalConcept)) { uid } }")
+            uids = [n["uid"] for n in json.loads(res.json).get("c", []) or [] if n.get("uid")]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Dgraph concept scan failed: %s", exc)
+            return False
+        finally:
+            txn.discard()
+        if not uids:
+            return True
+        txn = self.client.txn()
+        try:
+            txn.mutate(del_obj=[{"uid": uid} for uid in uids])
+            txn.commit()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Dgraph concept deletion failed: %s", exc)
+            return False
         finally:
             txn.discard()
 

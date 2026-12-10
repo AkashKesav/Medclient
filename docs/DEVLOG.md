@@ -923,3 +923,76 @@ was being flagged purely on the shared word "ankle", so body-part and mechanism 
 body part is not naming the answer.
 Final state: **0 of 71** stored cases leak, while the guard still catches every known-bad
 title and flags none of the legitimate presentation titles.
+
+## Entry 022 - 2026-12-10 (Dgraph + Qdrant integrated as verify-and-recall)
+
+### Why
+The two stores were concatenated, not integrated. Qdrant answered "what looks similar",
+Dgraph answered nothing, because its concept edges were written and then ignored by every
+consumer:
+
+- `get_case_context_for_prompt` reads only the flat `symptoms`/`red_flags`/... lists, never
+  `has_symptom`/`has_finding`/`has_red_flag`/`has_ideal_question`. The graph was a key-value
+  store with decorative edges.
+- Vector recall filtered on `student_id` alone: `turn_summary` and `attempt_outcome` competed
+  for the same top-k, and recall was cross-case, so a memory from an unrelated presentation
+  could be injected as if it were relevant.
+
+### Concept duplication (found, quantified, fixed)
+Each `upsert_case` created *fresh* blank-node `ClinicalConcept`s and re-pointed the edges,
+orphaning the previous ones. Dedup was only case-insensitive within one list, in one call.
+Live count was **3451** concept nodes (the 6 seed cases alone account for 98). Added
+`concept_key: string @index(exact) @upsert` and `_resolve_concept_uids()`, so one node per
+(kind, normalised name) is shared by every case that mentions it.
+`scripts/rebuild_concept_graph.py` deletes and rebuilds: **3451 -> 852**, and a second run
+leaves it at 852 (idempotent). Now 0 concepts lack `concept_key` and 0 `concept_key` values
+are duplicated.
+
+### The integration
+`DgraphStore.related_cases(concept_uids)` walks the reverse edges from the current case's
+concepts to find cases sharing them, with an overlap count. `MemoryService.retrieve_verified_memory`
+then uses it as a veto: Qdrant proposes by similarity, the graph rejects what is not connected.
+Memories are tagged `same_case`, `shares_concepts` (with count) or `unrelated`; unrelated ones
+are dropped (`MEMORY_GRAPH_REQUIRED`, floor `MEMORY_GRAPH_MIN_SHARED=2`). Verification may only
+*reject* on evidence: if Dgraph is down or the case has no concept edges, memories are kept as
+`unverified` rather than silently discarding a student's whole history.
+
+Live proof (student 53, target `case-rand-fe98bd0926`): history case `case-rand-c32148e867`
+was graph-related (`shared=2`) and kept; `case-rand-97c1c3405b` was unrelated and dropped.
+Sample traversals: chest pain -> "Chest pressure with radiation to the left" (shared=6);
+UTI -> "Burning urination and urinary frequency" (shared=32).
+
+### Two leaks found while wiring the prompts
+1. `build_learner_profile_text` rendered `recurring_improvements` verbatim into the *patient*
+   prompt. That field is evaluator free text written by a model that has seen the ground truth,
+   so real entries read "Consider type 1 diabetes mellitus in a young adult...". On a
+   clinically related case the patient could echo it back as a hint. Removed; only the fixed
+   rubric dimension names remain. The raw text stays on the profile dict for analytics.
+2. The recalled attempt text contains `Submitted diagnosis`, `Correct=` and `Feedback:`. The
+   evaluator may see it (it already knows the answer); the patient may not.
+   `_sanitize_for_patient` emits only the count of related attempts, the average, and the
+   weakest rubric dimensions. Verified on a captured prompt: no diagnosis, no case title, no
+   feedback, no `correct=`.
+
+### Other fixes in this pass
+- `memory_min_score` was applied *after* `limit`, so a truncated top-k was filtered to nothing;
+  now sent as a server-side `score_threshold`.
+- Qdrant payload indexes created for `student_id`, `kind`, `case_id`, `session_id` (the
+  `student_id` filter was previously a linear scan).
+- `record_memory` takes `dedupe_key` -> deterministic `uuid5`, so re-scoring overwrites rather
+  than duplicating points (which inflated the profile).
+- Learner profile now aggregates `diagnosis_attempts` in Postgres. The old
+  `scroll(limit=256)` had **no filter** and took the first 256 points collection-wide, so any
+  student past that boundary silently got an empty profile.
+- `create_session` now passes `db=`, so a generated case persisted only in `generated_cases`
+  is reachable (previously Dgraph or the process cache only).
+- `DgraphStore.get_case` / `list_cases` no longer let exceptions escape to a 500.
+
+### Verification
+- pytest **102 passed** (10 new: unrelated dropped, related kept, tags attached, no-evidence
+  keeps memories, Dgraph-down keeps memories, sanitizer leaks nothing, dedupe determinism,
+  profile excludes heuristics, profile without db).
+- API suite **53/53**. Frontend build clean.
+- Live: a real chat + submit through the API returned `score_source=model`, `degraded=false`.
+- UI via the public tunnel: dashboard, history, leaderboard, insights all render; no
+  `undefined`/`NaN`/raw ids; console and error stream clean.

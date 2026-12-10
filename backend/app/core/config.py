@@ -103,6 +103,13 @@ class Settings(BaseSettings):
     # Without a floor, an unrelated query still returns top_k weak matches (e.g. 0.24)
     # that get injected into the prompt as if they were about this student's topic.
     memory_min_score: float = 0.30
+    # A recalled memory is only kept if its case shares at least this many clinical
+    # concepts with the current case (Dgraph verification). 0 disables the check.
+    # 2 is the observed floor that separates genuine presentations from cases that
+    # happen to share one generic symptom such as "nausea".
+    memory_graph_min_shared: int = 2
+    # When True, memories from cases the graph cannot connect are discarded entirely.
+    memory_graph_required: bool = True
 
     dgraph_addr: str = ""
 

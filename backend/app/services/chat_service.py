@@ -19,7 +19,9 @@ logger = logging.getLogger(__name__)
 class ChatService:
     @staticmethod
     def create_session(db: Session, user: User, payload: ChatSessionCreate) -> ChatSession:
-        case = CaseService.get_case(payload.case_id)
+        # Pass the session so generated cases persisted in Postgres are reachable; without
+        # it only Dgraph or the process cache could resolve a generated case here.
+        case = CaseService.get_case(payload.case_id, db=db)
         if not case:
             raise ValueError("Case not found")
         return ChatService.create_session_for_case(db, user, case)
@@ -74,17 +76,20 @@ class ChatService:
             raise ValueError(f"Case '{session.case_id}' is unavailable for this session.")
         case_context = CaseService.get_case_context_for_prompt(case)
 
-        # 1) Retrieve student memory from Qdrant (before LLM call)
+        # 1) Retrieve student memory from Qdrant, verified against the concept graph.
         settings = get_settings()
-        memory_items = await MemoryService.retrieve_student_memory(
+        memory_items = await MemoryService.retrieve_verified_memory(
             student_id=user.id,
+            case_id=session.case_id,
             query=f"{content}\nCase: {case.get('title', '')}\nDiagnosis context: {case.get('diagnosis', '')}",
             limit=settings.memory_top_k,
+            session_id=session.id,
         )
-        # The retrieved points are transcript excerpts; the profile is what lets the patient
-        # actually adapt its difficulty, so build and prefer it.
-        learner_profile = await MemoryService.build_learner_profile(user.id)
+        # The learner profile drives difficulty; the recalled memories only contribute a
+        # sanitized behavioural hint, because the raw text names prior diagnoses.
+        learner_profile = await MemoryService.build_learner_profile(user.id, db=db)
         memory_summary = MemoryService.build_learner_profile_text(learner_profile)
+        prior_experience = MemoryService._sanitize_for_patient(memory_items)
 
         # 2) Persist student message
         next_turn = (db.scalar(select(func.max(Message.turn_index)).where(Message.session_id == session.id)) or 0) + 1
@@ -122,7 +127,12 @@ class ChatService:
             f"- Red flags: {case_context.get('red_flags')}\n"
             f"- Ground truth diagnosis (DO NOT DISCLOSE): {case_context.get('ground_truth_diagnosis')}\n\n"
             f"LEARNER PROFILE (from this student's scored history; use it to set difficulty):\n{memory_summary}\n\n"
-            f"CONVERSATION SO FAR:\n" + "\n".join(transcript_lines)
+            + (
+                f"PRIOR EXPERIENCE ON SIMILAR CASES (behavioural signal only):\n{prior_experience}\n\n"
+                if prior_experience
+                else ""
+            )
+            + f"CONVERSATION SO FAR:\n" + "\n".join(transcript_lines)
         )
 
         messages = [
@@ -149,6 +159,7 @@ class ChatService:
             text=f"Case: {case.get('title','')}. Student asked: {content[:500]}. Patient replied: {assistant_text[:500]}",
             score=None,
             tags=["chat_turn", "question"],
+            dedupe_key=f"turn:{session.id}:{next_turn}",
         )
 
         safe_case_context = {

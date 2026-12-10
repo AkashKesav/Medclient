@@ -18,7 +18,7 @@ def test_memory_record_and_retrieve_with_mocked_stores(monkeypatch):
     async def fake_embed(_text: str):
         return [0.1, 0.2, 0.3]
 
-    def fake_search(*, student_id: int, query_vector: list[float], limit: int):
+    def fake_search(*, student_id: int, query_vector: list[float], limit: int, **_kw):
         captured["search"] = {"student_id": student_id, "vector": query_vector, "limit": limit}
         return [{"id": "p1", "score": 0.9, "payload": {"kind": "attempt_outcome", "text": "prior weakness: red flags"}}]
 

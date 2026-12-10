@@ -22,6 +22,10 @@ def _payload(score, *, source=None, backfilled=False, kind="attempt_outcome"):
     }
 
 
+def _patch(monkeypatch, payloads):
+    monkeypatch.setattr(MemoryService, "_attempt_payloads_from_db", lambda _db, _sid: payloads)
+
+
 def test_heuristic_attempts_are_excluded_from_level(monkeypatch):
     """A synthesized fallback score must not classify the student."""
     import asyncio
@@ -32,11 +36,8 @@ def test_heuristic_attempts_are_excluded_from_level(monkeypatch):
         _payload(2, source="deterministic_fallback"),
     ]
 
-    async def fake(_sid):
-        return payloads
-
-    monkeypatch.setattr(MemoryService, "_all_memory_payloads", fake)
-    profile = asyncio.run(MemoryService.build_learner_profile(1))
+    _patch(monkeypatch, payloads)
+    profile = asyncio.run(MemoryService.build_learner_profile(1, db=object()))
     assert profile["avg_total"] == 95.0
     assert profile["level"] == "proficient"
 
@@ -44,11 +45,8 @@ def test_heuristic_attempts_are_excluded_from_level(monkeypatch):
 def test_all_heuristic_attempts_yield_unknown_level(monkeypatch):
     import asyncio
 
-    async def fake(_sid):
-        return [_payload(4, source="deterministic_fallback")]
-
-    monkeypatch.setattr(MemoryService, "_all_memory_payloads", fake)
-    profile = asyncio.run(MemoryService.build_learner_profile(1))
+    _patch(monkeypatch, [_payload(4, source="deterministic_fallback")])
+    profile = asyncio.run(MemoryService.build_learner_profile(1, db=object()))
     assert profile["level"] == "unknown"
     assert profile["attempts"] == 1  # still counted, just not trusted
 
@@ -56,9 +54,6 @@ def test_all_heuristic_attempts_yield_unknown_level(monkeypatch):
 def test_backfilled_rubric_dimensions_excluded_from_weak_areas(monkeypatch):
     import asyncio
 
-    async def fake(_sid):
-        return [_payload(50, source=None, backfilled=True)]
-
-    monkeypatch.setattr(MemoryService, "_all_memory_payloads", fake)
-    profile = asyncio.run(MemoryService.build_learner_profile(1))
+    _patch(monkeypatch, [_payload(50, source=None, backfilled=True)])
+    profile = asyncio.run(MemoryService.build_learner_profile(1, db=object()))
     assert profile["weak_areas"] == []
